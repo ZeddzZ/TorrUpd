@@ -14,4 +14,6 @@ COPY *.py .
 
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY trackers ./trackers
+
 CMD [ "python", "torrent_updater.py" ]

@@ -7,7 +7,7 @@ from unittest.mock import Mock, call, patch
 
 import config
 import torrent_updater as updater
-import tracker as tracker_module
+from trackers import cloudflare, feed as feed_module
 
 from _fixtures import ConfigFixture, metainfo
 
@@ -67,9 +67,9 @@ class MainContracts(ConfigFixture, unittest.TestCase):
                 patch.object(config, 'QBT', return_value=torrent_client), \
                 patch.object(updater, 'setup_logging'), \
                 patch.object(updater, 'log_file_path', return_value=str(self.work_dir / 'run.log')), \
-                patch.object(tracker_module, 'feed_parse', return_value=rss_feed) as parse_feed, \
-                patch.object(tracker_module.requests, 'get') as tracker_http, \
-                patch.object(tracker_module, 'solve_login_via_flaresolverr',
+                patch.object(feed_module, 'feed_parse', return_value=rss_feed) as parse_feed, \
+                patch.object(cloudflare.requests, 'get') as tracker_http, \
+                patch.object(cloudflare, 'solve_login_via_flaresolverr',
                              return_value=('refreshed-synthetic-cookie', 'refreshed-synthetic-agent')) as solve_login, \
                 patch.object(updater, 'requests') as http, \
                 patch.object(updater, 'TeamHD', FakeTracker), \

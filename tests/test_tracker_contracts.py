@@ -8,6 +8,7 @@ from bencoder import bdecode, bencode
 from feedparser import FeedParserDict
 
 import tracker
+from trackers import base, cloudflare, feed as feed_module
 
 
 HASH = '0123456789abcdef0123456789abcdef01234567'
@@ -168,7 +169,7 @@ class TeamHDContracts(OfflineTrackerTests):
                         links=[{'length': '4096'}]),
                    dict(id='invalid', title='ignored')]
         feed = FeedParserDict(status=200, entries=entries)
-        with patch.object(tracker, 'feed_parse', return_value=feed):
+        with patch.object(feed_module, 'feed_parse', return_value=feed):
             result = tracker.rss_parser('https://team.test/rss', ['123', '456'])
         self.assertEqual(result[0]['topic_id'], '123')
         self.assertEqual(result[0]['size'], '4096')
@@ -176,9 +177,9 @@ class TeamHDContracts(OfflineTrackerTests):
 
     def test_failed_feed_returns_uncheckable_entries(self):
         for reply in (FeedParserDict(status=403, entries=[]), FeedParserDict(status=200, entries=[])):
-            with self.subTest(status=reply.status), patch.object(tracker, 'feed_parse', return_value=reply):
+            with self.subTest(status=reply.status), patch.object(feed_module, 'feed_parse', return_value=reply):
                 self.assertEqual(tracker.rss_parser('https://team.test/rss', ['123'])[0]['topic_id'], '')
-        with patch.object(tracker, 'feed_parse', side_effect=ValueError('bad feed')):
+        with patch.object(feed_module, 'feed_parse', side_effect=ValueError('bad feed')):
             self.assertEqual(tracker.rss_parser('https://team.test/rss', ['123'])[0]['topic_id'], '')
 
     def test_feed_entry_is_the_topic_and_download_uses_passkey(self):
@@ -254,7 +255,7 @@ class AccessContracts(OfflineTrackerTests):
         challenge = response('Just a moment...', status=403)
         page = response('ready')
         with patch.object(tracker.requests, 'get', side_effect=[challenge, page]), \
-                patch.object(tracker, 'solve_challenge_via_flaresolverr',
+                patch.object(base, 'solve_challenge_via_flaresolverr',
                              return_value=('cf_clearance=new', 'updated-agent')) as solve:
             self.assertIs(item.authenticated_get('https://tracker.test/exact-topic'), page)
         solve.assert_called_once_with('http://solver/v1', 'https://tracker.test/exact-topic')
@@ -267,7 +268,7 @@ class AccessContracts(OfflineTrackerTests):
         first = tracker.Tracker(credentials, '123')
         second = tracker.Tracker(credentials, '456')
         with patch.object(tracker.requests, 'get', return_value=response('Just a moment...', status=503)), \
-                patch.object(tracker, 'solve_challenge_via_flaresolverr', return_value=(None, None)) as solve:
+                patch.object(base, 'solve_challenge_via_flaresolverr', return_value=(None, None)) as solve:
             first.authenticated_get('https://tracker.test/first')
             second.authenticated_get('https://tracker.test/second')
         self.assertTrue(first.cf_blocked)
@@ -287,7 +288,7 @@ class AccessContracts(OfflineTrackerTests):
         credentials = auth()
         credentials['flaresolverr'] = 'http://solver/v1'
         with patch.object(tracker.requests, 'get', side_effect=[response(), response('Just a moment...', status=403)]), \
-                patch.object(tracker, 'solve_login_via_flaresolverr',
+                patch.object(cloudflare, 'solve_login_via_flaresolverr',
                              return_value=('session=new', 'new-agent')) as solve:
             self.assertEqual(tracker.resolve_tracker_access('rutracker', credentials, tracker.RuTracker),
                              (True, True))
@@ -305,11 +306,11 @@ class AccessContracts(OfflineTrackerTests):
     def test_solver_login_rejects_captcha_and_accepts_authenticated_cookies(self):
         solution = {'status': 'ok', 'solution': {'response': 'CAP_SID form',
                     'cookies': [{'name': 'session', 'value': 'fixture'}], 'userAgent': 'agent'}}
-        with patch.object(tracker, 'flaresolverr_request', return_value=solution):
+        with patch.object(cloudflare, 'flaresolverr_request', return_value=solution):
             self.assertEqual(tracker.solve_login_via_flaresolverr('http://solver', 'https://tracker/login', {}),
                              (None, None))
         solution['solution']['response'] = 'Welcome'
-        with patch.object(tracker, 'flaresolverr_request', return_value=solution) as request:
+        with patch.object(cloudflare, 'flaresolverr_request', return_value=solution) as request:
             self.assertEqual(tracker.solve_login_via_flaresolverr('http://solver', 'https://tracker/login',
                              {'username': b'fixture'}), ('session=fixture', 'agent'))
         self.assertEqual(request.call_args.args[1]['postData'], 'username=fixture')
