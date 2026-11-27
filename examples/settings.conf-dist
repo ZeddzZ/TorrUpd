@@ -14,6 +14,9 @@ url = https://kinozal.tv
 [BookTracker]
 url = https://booktracker.org
 
+[Rutor]
+url = https://rutor.info
+
 [qBittorrent]
 host = https://qBtHostURL:port
 

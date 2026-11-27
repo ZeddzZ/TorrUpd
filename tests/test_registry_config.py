@@ -77,11 +77,11 @@ class RegistryContracts(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs['timeout'], 9.5)
         self.assertEqual(get.call_args.kwargs['default_encoding'], 'latin-1')
 
-    def test_discovers_the_existing_five_trackers_in_legacy_order(self):
+    def test_discovers_built_in_trackers_in_legacy_order(self):
         from trackers.registry import discover_trackers
 
         definitions = discover_trackers()
-        self.assertEqual(list(definitions), ['rutracker', 'nnmclub', 'teamhd', 'kinozal', 'booktracker'])
+        self.assertEqual(list(definitions), ['rutracker', 'nnmclub', 'teamhd', 'kinozal', 'booktracker', 'rutor'])
         self.assertEqual(definitions['rutracker'].section, 'RuTracker')
         self.assertEqual(definitions['teamhd'].fingerprint, 'total_size')
         self.assertEqual(definitions['rutracker'].access, 'login')

@@ -4,7 +4,7 @@ Tool for automatically keeping seeded torrents up to date. When a topic on a tra
 
 It runs once per launch: start it, it does its job and exits. Scheduling is up to you (cron, a systemd timer, a Docker container started on a timer — whatever fits).
 
-Supported trackers: RuTracker, NNM-Club and BookTracker (compared by topic hash), Kinozal (compared by torrent size in topics), TeamHD (compared by torrent size in RSS).
+Supported trackers: RuTracker, NNM-Club and BookTracker (compared by topic hash), Kinozal (compared by torrent size in topics), TeamHD (compared by torrent size in RSS), and Rutor (compared by the topic magnet infohash).
 
 Supported clients: qBittorrent, Transmission.
 
@@ -89,6 +89,8 @@ Optional:
 **2. ``update.list``**
 
 Topic IDs under the matching tracker sections, one ID per line (a comment may be added). Only needed when ``source`` is set to ``file``.
+
+With Rutor, ``source = client`` recognizes exact topic IDs in torrent comments on ``rutor.info``, ``rutor.is`` and their ``www`` hosts. With ``source = file``, put the IDs under ``[Rutor]`` in ``update.list``. Rutor uses ``https://rutor.info`` by default. To select the other supported mirror, set ``url = https://rutor.is`` in ``[Rutor]`` in ``settings.conf``. The adapter compares the v1 magnet infohash in the topic's ``#download`` block and validates the linked metainfo against that hash before replacement.
 
 **3. Optional local ``secrets.conf``**
 
