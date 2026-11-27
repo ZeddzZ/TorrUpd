@@ -10,6 +10,8 @@ from transmission_rpc import Client as TM_Client
 from bencoder import bencode, bdecode, BTFailure
 from qbittorrentapi.torrents import TorrentDictionary
 
+from trackers.registry import discover_trackers
+
 
 TOPIC_PATTERN = r'^https?://([A-z-]*)\..*[d=](\d*)$'
 
@@ -30,19 +32,31 @@ def torrent_infohash(torrent):
     return hashlib.sha1(bencode(info)).hexdigest()
 
 
-def parse_topic(comment, pattern=TOPIC_PATTERN):
+def parse_topic(comment, pattern=TOPIC_PATTERN, registry=None):
     """
     (tracker, topic_id) out of a torrent comment, or None if the comment is
     not a topic URL we understand. The comment may carry an explicit port
     (https://booktracker.org:443/viewtopic.php?p=111111), hence the loose
     middle part of the pattern.
     """
-    match = re.match(pattern, comment or '')
+    comment = comment or ''
+    definitions = None
+    if pattern == TOPIC_PATTERN:
+        definitions = discover_trackers() if registry is None else registry
+        for key, definition in definitions.items():
+            if definition.topic_parser:
+                topic_id = definition.topic_parser(comment)
+                if topic_id:
+                    return key, topic_id
+    match = re.match(pattern, comment)
     if not match:
         return None
     tracker_name = match.group(1).replace('-', '').lower()
     topic_id = match.group(2)
     if not tracker_name or not topic_id:
+        return None
+    definition = definitions.get(tracker_name) if definitions is not None else None
+    if definition and definition.topic_parser:
         return None
     return tracker_name, topic_id
 
@@ -70,6 +84,12 @@ class TorrentClient:
         # length of the run, and that is all.
         self.entries = None
         self.index = {}
+        self.registry = None
+
+    def tracker_definitions(self):
+        if self.registry is None:
+            self.registry = discover_trackers()
+        return self.registry
 
     @staticmethod
     def torrent_tags(torrent):
@@ -130,6 +150,7 @@ class TorrentClient:
         entries = []
         index = {}
         skipped = 0
+        registry = self.tracker_definitions()
         for torrent in self.iter_torrents():
             # Filtering before reading the comment also saves an API call per
             # skipped torrent whenever the comment lives in a separate request.
@@ -138,7 +159,7 @@ class TorrentClient:
                 continue
             comment = self.torrent_comment(torrent)
             entries.append((torrent, comment.replace('-', '')))
-            topic = parse_topic(comment)
+            topic = parse_topic(comment, registry=registry)
             if topic is not None:
                 # First torrent wins, as with the old linear search.
                 index.setdefault(topic, torrent)
@@ -159,6 +180,9 @@ class TorrentClient:
         torrent = self.index.get((tracker, key))
         if torrent is not None:
             return torrent
+        definition = self.tracker_definitions().get(tracker)
+        if definition and definition.topic_parser:
+            return None
         # Fallback for comments the pattern does not parse (a www. prefix, an
         # unusual host layout): same substring test as before, now in memory.
         for torrent, comment in self.entries:
@@ -175,10 +199,17 @@ class TorrentClient:
         key = topic_key(topic_id)
         if not key:
             return None
+        definition = self.tracker_definitions().get(tracker)
+        parser = definition.topic_parser if definition else None
         for torrent in self.iter_torrents():
-            comment = self.torrent_comment(torrent).replace('-', '')
-            if tracker in comment and key in comment:
-                return torrent
+            comment = self.torrent_comment(torrent)
+            if parser:
+                if parser(comment) == key:
+                    return torrent
+            else:
+                legacy_comment = comment.replace('-', '')
+                if tracker in legacy_comment and key in legacy_comment:
+                    return torrent
         return None
 
     def all_topics(self):

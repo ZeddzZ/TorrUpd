@@ -13,6 +13,7 @@ from .cloudflare import (
     _merge_cookie_strings,
     solve_challenge_via_flaresolverr,
 )
+from .settings import module_defaults, network_value
 
 def extract_base_url(url):
     split_url = urlsplit(url)
@@ -39,6 +40,8 @@ class Tracker:
 
     def __init__(self, auth, topic_id, session=None):
         self.auth = auth
+        self.settings = module_defaults(self.__class__, self.__class__.__name__)
+        self.default_encoding = self.setting('encoding', self.default_encoding)
         self.topic_id = topic_id
         self.display_id = str(topic_id)
         self.login_url = ''
@@ -59,6 +62,15 @@ class Tracker:
             self.request_headers['Cookie'] = self.auth['cookie']
         if self.auth.get('useragent'):
             self.request_headers['User-Agent'] = self.auth['useragent']
+
+    def setting(self, name, fallback=''):
+        """Resolve caller/legacy values before the adapter's public defaults."""
+        if name == 'url' and name in self.auth:
+            return self.auth[name]
+        value = self.auth.get(name)
+        if value not in (None, ''):
+            return value
+        return self.settings.get(name, fallback)
 
     def get_actual_hash(self):
         response = self.authenticated_get(self.topic_url)
@@ -100,11 +112,14 @@ class Tracker:
             impersonate='chrome', default_encoding=self.default_encoding
         )
         try:
-            self.session.post(self.login_url, data=self.post_params, timeout=30)
+            self.session.post(
+                self.login_url, data=self.post_params,
+                timeout=network_value(self.auth, 'timeout'),
+            )
         except RequestException as exc:
             logging.error(f'login request to {self.login_url} failed: {exc}')
 
-    def authenticated_get(self, url, attempts=3):
+    def authenticated_get(self, url, attempts=None):
         """
         Fetch `url` the way this run resolved for the tracker: if a cookie is
         present (manual override, or one obtained via FlareSolverr for a
@@ -132,6 +147,10 @@ class Tracker:
         the existing cookie string, preserving whatever login session cookie
         (e.g. bb_session) was already there rather than replacing it.
         """
+        if attempts is None:
+            attempts = network_value(self.auth, 'authenticated_attempts')
+        timeout = network_value(self.auth, 'timeout')
+        retry_delay = network_value(self.auth, 'retry_delay')
         use_cookie = bool(self.request_headers.get('Cookie'))
         if not use_cookie and not self.session:
             self.create_session()
@@ -140,9 +159,9 @@ class Tracker:
             if use_cookie:
                 return requests.get(
                     url, headers=self.request_headers, impersonate='chrome',
-                    default_encoding=self.default_encoding, timeout=30,
+                    default_encoding=self.default_encoding, timeout=timeout,
                 )
-            return self.session.get(url, timeout=30)
+            return self.session.get(url, timeout=timeout)
 
         cf_retried = False
         for attempt in range(attempts):
@@ -151,7 +170,7 @@ class Tracker:
             except RequestException as exc:
                 logging.warning(f'request to {url} failed (attempt {attempt + 1}/{attempts}): {exc}')
                 if attempt + 1 < attempts:
-                    time.sleep(2)
+                    time.sleep(retry_delay)
                 continue
             if use_cookie and not cf_retried and _looks_like_cf_challenge(response):
                 cf_retried = True
@@ -184,9 +203,24 @@ class Tracker:
         # Solve for the exact URL being fetched, not the site root: Cloudflare
         # can apply different rules per path on these trackers, and clearance
         # obtained on the root does not necessarily cover /forum/ pages.
-        new_cookie, useragent = solve_challenge_via_flaresolverr(
-            fs_url, target_url or self.auth['url']
-        )
+        solver_options = {
+            name: self.auth[key]
+            for key, name in (
+                ('solver_max_timeout', 'max_timeout'),
+                ('solver_request_timeout', 'request_timeout'),
+                ('solver_attempts', 'attempts'),
+                ('solver_retry_delay', 'retry_delay'),
+            )
+            if self.auth.get(key) not in (None, '')
+        }
+        if solver_options:
+            new_cookie, useragent = solve_challenge_via_flaresolverr(
+                fs_url, target_url or self.auth['url'], solver_options
+            )
+        else:
+            new_cookie, useragent = solve_challenge_via_flaresolverr(
+                fs_url, target_url or self.auth['url']
+            )
         if not new_cookie:
             self.auth['cf_solve_failed'] = True
             logging.error(

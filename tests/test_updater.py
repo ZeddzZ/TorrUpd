@@ -1,6 +1,7 @@
 """Characterization tests for the upstream update flow."""
 
 from configparser import ConfigParser
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
@@ -8,6 +9,7 @@ from unittest.mock import Mock, call, patch
 import config
 import torrent_updater as updater
 from trackers import cloudflare, feed as feed_module
+from trackers.registry import discover_trackers
 
 from _fixtures import ConfigFixture, metainfo
 
@@ -62,9 +64,13 @@ class MainContracts(ConfigFixture, unittest.TestCase):
         torrent_client.get_torrent_by_topic.side_effect = lambda tracker, topic: current.get(
             (tracker, topic['topic_id'] if isinstance(topic, dict) else topic)
         )
+        definitions = discover_trackers()
+        definitions['teamhd'] = replace(definitions['teamhd'], adapter=FakeTracker)
+        definitions['rutracker'] = replace(definitions['rutracker'], adapter=FakeLoginTracker)
 
         with patch.object(config, 'work_dir', return_value=str(self.work_dir)), \
                 patch.object(config, 'QBT', return_value=torrent_client), \
+                patch.object(config, 'discover_trackers', return_value=definitions), \
                 patch.object(updater, 'setup_logging'), \
                 patch.object(updater, 'log_file_path', return_value=str(self.work_dir / 'run.log')), \
                 patch.object(feed_module, 'feed_parse', return_value=rss_feed) as parse_feed, \
@@ -72,8 +78,6 @@ class MainContracts(ConfigFixture, unittest.TestCase):
                 patch.object(cloudflare, 'solve_login_via_flaresolverr',
                              return_value=('refreshed-synthetic-cookie', 'refreshed-synthetic-agent')) as solve_login, \
                 patch.object(updater, 'requests') as http, \
-                patch.object(updater, 'TeamHD', FakeTracker), \
-                patch.object(updater, 'RuTracker', FakeLoginTracker), \
                 self.assertLogs(level='INFO') as captured:
             tracker_http.return_value.status_code = 403
             http.get.return_value.status_code = 200

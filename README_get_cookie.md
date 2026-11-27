@@ -38,7 +38,8 @@ missing) User-Agent is rejected, so copying only the cookie will not work.
 
 10. In the **Request Headers** section, find ``cookie:`` — select and copy the
     whole string (everything after ``cookie: ``) into the ``cookie`` parameter
-    of the matching tracker section in ``settings.conf``.
+    of the matching tracker section in the local ``secrets.conf``. The legacy
+    location in ``settings.conf`` also works.
 
 11. In the same **Request Headers** section, find ``user-agent:`` — copy that
     whole string into the ``useragent`` parameter of the same section.
@@ -72,9 +73,9 @@ useragent = Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Geck
 
 - **FlareSolverr may overwrite what you paste here.** If a tracker answers
   with 403 at the start of a run and a solver is configured, the cookie it
-  obtains replaces the one in ``settings.conf``. That is the intended
+  obtains replaces the one in the local configuration. That is the intended
   behaviour — a hand-copied cookie that still works never triggers it, since
   the run only reaches the solver after the cookie fails. Note also that
-  saving rewrites the whole file, so comments in ``settings.conf`` are lost.
+  saving rewrites the destination file, so its comments are lost.
 
 Steps adapted from [Jackett's Wiki](https://github.com/Jackett/Jackett/wiki/Troubleshooting#your-cookie-did-not-work).

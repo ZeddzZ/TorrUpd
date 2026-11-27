@@ -5,3 +5,9 @@ venv/
 __pycache__/
 *.patch
 *.diff
+
+# Local runtime configuration and credentials
+settings.conf
+secrets.conf
+.env
+.env.*

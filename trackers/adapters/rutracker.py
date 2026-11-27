@@ -5,20 +5,24 @@ from bencoder import bencode, bdecode, BTFailure
 from urllib.parse import urljoin
 from trackers.base import Tracker
 from trackers.cloudflare import LOGIN_FAILURE_MARKERS
+from trackers.settings import module_defaults, value_for
+from trackers.registry import TrackerDefinition
+
+default_encoding = module_defaults(__import__(__name__, fromlist=['']), 'RuTracker').get('encoding', 'utf-8')
 
 class RuTracker(Tracker):
 
-    default_encoding = 'windows-1251'
+    default_encoding = default_encoding
     login_failure_markers = LOGIN_FAILURE_MARKERS + ('name="login_username"',)
 
     @staticmethod
     def login_url_and_params(auth):
-        base_url = urljoin(auth['url'], 'forum/')
-        login_url = urljoin(base_url, 'login.php')
+        base_url = urljoin(value_for(RuTracker, auth, 'url'), value_for(RuTracker, auth, 'forum_path'))
+        login_url = urljoin(base_url, value_for(RuTracker, auth, 'login_path'))
         post_params = {
             'login': 'Вход',
             'login_username': auth['username'].encode('Windows-1251'),
-            'login_password': auth['password'],
+            'login_password': auth.get('password', ''),
         }
         return login_url, post_params
 
@@ -26,10 +30,12 @@ class RuTracker(Tracker):
         super().__init__(*args, **kwargs)
         self.login_url, login_params = self.login_url_and_params(self.auth)
         self.post_params.update(login_params)
-        self.announce_key = bytes(self.auth['announcekey'], 'UTF-8')
-        self.base_url = urljoin(self.auth['url'], 'forum/')
-        self.topic_url = urljoin(self.base_url, f'viewtopic.php?t={self.topic_id}')
-        self.download_url = urljoin(self.base_url, f'dl.php?t={self.topic_id}')
+        self.announce_key = str(self.auth.get('announcekey', '')).encode('UTF-8')
+        self.base_url = urljoin(self.setting('url'), self.setting('forum_path'))
+        topic_path = self.setting('topic_path')
+        download_path = self.setting('download_path')
+        self.topic_url = urljoin(self.base_url, topic_path.format(topic_id=self.topic_id))
+        self.download_url = urljoin(self.base_url, download_path.format(topic_id=self.topic_id))
         self.magnet_find = {'class': 'magnet-link'}
         self.fingerprint = self.get_actual_hash()
 
@@ -64,3 +70,11 @@ class RuTracker(Tracker):
             torrent_encode = bencode(torrent_decode)
             return torrent_encode
         return torrent
+
+
+TRACKER = TrackerDefinition(
+    key='rutracker', section='RuTracker', adapter=RuTracker, fingerprint='hash',
+    access='login', order=10, requires_local_url=True,
+    settings=('url', 'encoding', 'forum_path', 'login_path', 'topic_path', 'download_path'),
+    secrets=('username', 'password', 'announcekey', 'cookie', 'useragent'),
+)

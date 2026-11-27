@@ -6,6 +6,10 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from trackers.base import Tracker
 from trackers.cloudflare import LOGIN_FAILURE_MARKERS
+from trackers.settings import module_defaults, value_for
+from trackers.registry import TrackerDefinition
+
+default_encoding = module_defaults(__import__(__name__, fromlist=['']), 'BookTracker').get('encoding', 'utf-8')
 
 class BookTracker(Tracker):
     """
@@ -32,14 +36,15 @@ class BookTracker(Tracker):
     """
 
     login_failure_markers = LOGIN_FAILURE_MARKERS + ('name="login_username"',)
+    default_encoding = default_encoding
 
     @staticmethod
     def login_url_and_params(auth):
-        login_url = urljoin(auth['url'], 'login.php')
+        login_url = urljoin(value_for(BookTracker, auth, 'url'), value_for(BookTracker, auth, 'login_path'))
         post_params = {
             'login': 'Вход',
-            'login_username': auth['username'],
-            'login_password': auth['password'],
+            'login_username': auth.get('username', ''),
+            'login_password': auth.get('password', ''),
         }
         return login_url, post_params
 
@@ -47,8 +52,9 @@ class BookTracker(Tracker):
         super().__init__(*args, **kwargs)
         self.login_url, login_params = self.login_url_and_params(self.auth)
         self.post_params.update(login_params)
-        self.base_url = self.auth['url']
-        self.topic_url = urljoin(self.base_url, f'viewtopic.php?p={self.topic_id}')
+        self.base_url = self.setting('url')
+        topic_path = self.setting('topic_path')
+        self.topic_url = urljoin(self.base_url, topic_path.format(topic_id=self.topic_id))
         self.download_url = ''
         self.magnet_find = {'class': 'magnet-link'}
         self.fingerprint = self.get_actual_hash()
@@ -152,3 +158,11 @@ class BookTracker(Tracker):
             return None
         response = self.authenticated_get(self.download_url)
         return response.content if response is not None else None
+
+
+TRACKER = TrackerDefinition(
+    key='booktracker', section='BookTracker', adapter=BookTracker, fingerprint='hash',
+    access='login', order=50, requires_local_url=True,
+    settings=('url', 'encoding', 'login_path', 'topic_path'),
+    secrets=('username', 'password', 'cookie', 'useragent'),
+)

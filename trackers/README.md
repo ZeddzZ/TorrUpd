@@ -1,6 +1,6 @@
 # Adding a tracker to TorrUpd
 
-Each adapter lives in its own module under `trackers/adapters/`. The current version also registers adapters in the updater and configuration. The existing modules provide examples for [topic infohash](adapters/rutracker.py), [size from a topic](adapters/kinozal.py), [RSS](adapters/teamhd.py), and [topics with multiple attachments](adapters/booktracker.py).
+Each adapter lives in its own module under `trackers/adapters/`. TorrUpd discovers its `TRACKER` definition at startup. The existing modules provide examples for [topic infohash](adapters/rutracker.py), [size from a topic](adapters/kinozal.py), [RSS](adapters/teamhd.py), and [topics with multiple attachments](adapters/booktracker.py).
 
 ## Inspect a real release
 
@@ -36,6 +36,7 @@ from curl_cffi.requests.exceptions import RequestException
 
 from client import torrent_infohash
 from trackers.base import Tracker
+from trackers.registry import TrackerDefinition
 
 
 class Example(Tracker):
@@ -78,17 +79,27 @@ class Example(Tracker):
         except (BTFailure, KeyError, TypeError, AttributeError, UnicodeDecodeError):
             pass
         return b''
+
+
+TRACKER = TrackerDefinition(
+    key='example',
+    section='Example',
+    adapter=Example,
+    fingerprint='hash',
+    access='public',
+    settings=('url', 'topic_path', 'download_path'),
+)
 ```
 
-The authenticated path uses `Tracker.authenticated_get()`. Set the login URL and form parameters and implement `login_url_and_params(auth)` when using the existing Cloudflare preflight and login flow. See [RuTracker](adapters/rutracker.py) for the session and cookie pattern. Use the tracker's declared encoding or set `default_encoding` for pages that omit it. A public adapter can make anonymous requests and leave the login hook absent. For a tracker with an RSS feed, check the current [TeamHD parser](feed.py) before reusing it. Its field layout and passkey URL handling are specific to that feed.
+The authenticated path uses `Tracker.authenticated_get()`. Set `access='login'` and implement `login_url_and_params(auth)` for the existing login flow. See [RuTracker](adapters/rutracker.py) for the session and cookie pattern. Declare the credential fields the adapter uses in `secrets`. For an RSS adapter, provide a `prepare_topics(auth, ids)` callback. See [TeamHD](adapters/teamhd.py) for preparation and its feed-specific parser.
 
-## Register and configure it
+## Provide defaults and test topic discovery
 
-1. Import the class in [`torrent_updater.py`](../torrent_updater.py) and add an entry to `trackers` inside `main()`. For the scaffold, the key is `example` and the entry is `{'incarnation': Example, 'fingerprint': 'hash', 'dl_from': 'topic'}`. Size-based trackers use `total_size` as the client field. Add a re-export in [`tracker.py`](../tracker.py) if the adapter should also be available through the old import path.
-2. Add the same lowercase key to `Conf.auth` and the initial ID mapping in `Conf.get_ids()` in [`config.py`](../config.py). Read the fields from `[Example]` in `settings.conf`, and update `Conf.create_config()`, `Conf.create_update_file()`, and the [example files](../examples/) together. If FlareSolverr can refresh a login cookie for the new tracker, add the section to `CF_BYPASS_SECTIONS`.
-3. Test recognition of the actual torrent comment through [`parse_topic()`](../client.py). The existing parser expects a tracker name in the hostname and a numeric ID at the end of a legacy URL. Add an exact host and ID rule if the site's URLs use a different shape. In `source = file`, add a topic ID under `[Example]` in `update.list`. The updater still needs the corresponding torrent in the client.
+1. Export one `TRACKER` definition with a unique lowercase key and a unique configuration section. Set `fingerprint='hash'` for infohash or `fingerprint='total_size'` for the size in bytes.
+2. Put public defaults in `example.conf` beside `example.py`. Use the declared section name. Existing installations can override those values in the local `[Example]` section of `settings.conf`. Put any credentials in the local `secrets.conf`. The migrated built-in adapters still require a local URL in existing configurations. A generated settings file includes their shipped URLs.
+3. Test the torrent comment through [`parse_topic()`](../client.py). The legacy pattern recognizes tracker names followed by a numeric ID at the end of the URL. For a different URL format, set `topic_parser` to a function that checks the exact host and path and returns the topic ID or `None`. In `source = file`, add that ID under `[Example]` in `update.list`. The updater still needs the corresponding torrent in the client.
 
-A local `settings.conf` section for the scaffold would look like this.
+The scaffold's `example.conf` contains the following public settings.
 
 ```ini
 [Example]

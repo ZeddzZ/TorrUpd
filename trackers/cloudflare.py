@@ -5,6 +5,7 @@ import logging
 from curl_cffi import requests
 from curl_cffi.requests.exceptions import RequestException
 from urllib.parse import urlencode
+from .settings import network_value, shared_defaults
 
 # Markers that mean "this page is still the login form / a CAPTCHA prompt",
 # checked against the response FlareSolverr got back from the login POST.
@@ -27,10 +28,36 @@ LOGIN_FAILURE_MARKERS = (
 # container comes up regularly needs a minute or more just to bring Chrome
 # online. The retry is aimed at exactly that case: by the second attempt the
 # browser is warm and the same solve typically takes seconds.
-FS_MAX_TIMEOUT = 60000
-FS_REQUEST_TIMEOUT = 180
-FS_ATTEMPTS = 2
-FS_RETRY_DELAY = 5
+_DEFAULTS = shared_defaults()
+FS_MAX_TIMEOUT = _DEFAULTS.getint('FlareSolverr', 'max_timeout')
+FS_REQUEST_TIMEOUT = _DEFAULTS.getfloat('FlareSolverr', 'request_timeout')
+FS_ATTEMPTS = _DEFAULTS.getint('FlareSolverr', 'attempts')
+FS_RETRY_DELAY = _DEFAULTS.getfloat('FlareSolverr', 'retry_delay')
+
+
+def _solver_options(auth):
+    """Read validated values supplied from local [FlareSolverr] config."""
+    names = {
+        'solver_max_timeout': 'max_timeout',
+        'solver_request_timeout': 'request_timeout',
+        'solver_attempts': 'attempts',
+        'solver_retry_delay': 'retry_delay',
+    }
+    return {key: auth[name] for name, key in names.items() if auth.get(name) not in (None, '')}
+
+
+def _solver_value(options, key, default):
+    if not options or key not in options:
+        return default
+    try:
+        value = float(options[key]) if key in ('request_timeout', 'retry_delay') else int(options[key])
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if key in ('request_timeout', 'retry_delay') and not __import__('math').isfinite(value):
+        return default
+    if value < 0 or (key != 'retry_delay' and value == 0):
+        return default
+    return value
 
 def _login_response_looks_unauthenticated(html, markers=None):
     """
@@ -49,7 +76,7 @@ def _login_response_looks_unauthenticated(html, markers=None):
         markers = LOGIN_FAILURE_MARKERS
     return any(marker in lowered for marker in markers)
 
-def flaresolverr_request(flaresolverr_url, payload, what):
+def flaresolverr_request(flaresolverr_url, payload, what, options=None):
     """
     POST to FlareSolverr and return the parsed response, or None.
 
@@ -58,15 +85,18 @@ def flaresolverr_request(flaresolverr_url, payload, what):
     browser-like TLS fingerprint. FlareSolverr's headless browser handles
     that on the request it makes on our behalf.
     """
-    for attempt in range(FS_ATTEMPTS):
+    attempts = _solver_value(options, 'attempts', FS_ATTEMPTS)
+    request_timeout = _solver_value(options, 'request_timeout', FS_REQUEST_TIMEOUT)
+    retry_delay = _solver_value(options, 'retry_delay', FS_RETRY_DELAY)
+    for attempt in range(attempts):
         started = time.monotonic()
         try:
-            response = requests.post(flaresolverr_url, json=payload, timeout=FS_REQUEST_TIMEOUT)
+            response = requests.post(flaresolverr_url, json=payload, timeout=request_timeout)
             data = response.json()
         except (RequestException, ValueError) as exc:
             logging.error(
                 f'[flaresolverr] {what} request failed after {time.monotonic() - started:.0f}s '
-                f'(attempt {attempt + 1}/{FS_ATTEMPTS}): {exc}'
+                f'(attempt {attempt + 1}/{attempts}): {exc}'
             )
             data = None
         else:
@@ -82,15 +112,15 @@ def flaresolverr_request(flaresolverr_url, payload, what):
             # at 60s, attempt two solves the same challenge in 12s.
             logging.error(
                 f'[flaresolverr] {what} failed after {time.monotonic() - started:.0f}s '
-                f'(attempt {attempt + 1}/{FS_ATTEMPTS}), '
+                f'(attempt {attempt + 1}/{attempts}), '
                 f'status={data.get("status")}: {data.get("message")}'
             )
             data = None
-        if attempt + 1 < FS_ATTEMPTS:
-            time.sleep(FS_RETRY_DELAY)
+        if attempt + 1 < attempts:
+            time.sleep(retry_delay)
     return None
 
-def solve_login_via_flaresolverr(flaresolverr_url, login_url, post_params, markers=None):
+def solve_login_via_flaresolverr(flaresolverr_url, login_url, post_params, markers=None, options=None):
     """
     Perform the tracker's own login POST *through* FlareSolverr instead of a
     plain GET. This way the browser solves the Cloudflare challenge and logs
@@ -117,9 +147,12 @@ def solve_login_via_flaresolverr(flaresolverr_url, login_url, post_params, marke
         'cmd': 'request.post',
         'url': login_url,
         'postData': body,
-        'maxTimeout': FS_MAX_TIMEOUT,
+        'maxTimeout': _solver_value(options, 'max_timeout', FS_MAX_TIMEOUT),
     }
-    data = flaresolverr_request(flaresolverr_url, payload, 'login')
+    data = (
+        flaresolverr_request(flaresolverr_url, payload, 'login', options)
+        if options else flaresolverr_request(flaresolverr_url, payload, 'login')
+    )
     if data is None:
         return None, None
     solution = data.get('solution', {})
@@ -163,7 +196,7 @@ def _merge_cookie_strings(old_cookie_str, new_cookie_str):
     merged.update(parse(new_cookie_str))
     return '; '.join(f'{name}={value}' for name, value in merged.items())
 
-def solve_challenge_via_flaresolverr(flaresolverr_url, target_url):
+def solve_challenge_via_flaresolverr(flaresolverr_url, target_url, options=None):
     """
     Ask FlareSolverr to pass a Cloudflare challenge for target_url via a
     plain GET — no login involved. Used to recover mid-run when Cloudflare
@@ -178,8 +211,14 @@ def solve_challenge_via_flaresolverr(flaresolverr_url, target_url):
 
     Returns (cookie_header_string, user_agent) or (None, None) on failure.
     """
-    payload = {'cmd': 'request.get', 'url': target_url, 'maxTimeout': FS_MAX_TIMEOUT}
-    data = flaresolverr_request(flaresolverr_url, payload, 'challenge-solve')
+    payload = {
+        'cmd': 'request.get', 'url': target_url,
+        'maxTimeout': _solver_value(options, 'max_timeout', FS_MAX_TIMEOUT),
+    }
+    data = (
+        flaresolverr_request(flaresolverr_url, payload, 'challenge-solve', options)
+        if options else flaresolverr_request(flaresolverr_url, payload, 'challenge-solve')
+    )
     if data is None:
         return None, None
     solution = data.get('solution', {})
@@ -205,7 +244,7 @@ def _looks_like_cf_challenge(response):
         return False
     return 'Just a moment' in response.text[:2000]
 
-def resolve_tracker_access(tracker_name, auth, tracker_class, attempts=5):
+def resolve_tracker_access(tracker_name, auth, tracker_class, attempts=None):
     """
     Decide, once per run, whether a tracker needs Cloudflare bypassing —
     and if so, establish it — before any topic is processed.
@@ -245,6 +284,10 @@ def resolve_tracker_access(tracker_name, auth, tracker_class, attempts=5):
       refreshed — True if a new cookie was just solved and needs to be
                   persisted to settings.conf by the caller.
     """
+    if attempts is None:
+        attempts = network_value(auth, 'attempts')
+    timeout = network_value(auth, 'timeout')
+    solver_options = _solver_options(auth)
     headers = {}
     if auth.get('cookie'):
         headers['Cookie'] = auth['cookie']
@@ -257,7 +300,7 @@ def resolve_tracker_access(tracker_name, auth, tracker_class, attempts=5):
     blocked_at = None
     for attempt in range(attempts):
         try:
-            response = requests.get(auth['url'], headers=headers, impersonate='chrome', timeout=30)
+            response = requests.get(auth['url'], headers=headers, impersonate='chrome', timeout=timeout)
         except RequestException as exc:
             logging.error(f'[{tracker_name}] reachability check failed (attempt {attempt + 1}/{attempts}): {exc}')
             continue
@@ -270,7 +313,7 @@ def resolve_tracker_access(tracker_name, auth, tracker_class, attempts=5):
             login_url, _ = tracker_class.login_url_and_params(auth)
             try:
                 login_response = requests.get(
-                    login_url, headers=headers, impersonate='chrome', timeout=30
+                    login_url, headers=headers, impersonate='chrome', timeout=timeout
                 )
             except RequestException as exc:
                 logging.warning(f'[{tracker_name}] login page check failed, relying on the root: {exc}')
@@ -298,9 +341,13 @@ def resolve_tracker_access(tracker_name, auth, tracker_class, attempts=5):
 
     login_url, post_params = tracker_class.login_url_and_params(auth)
     logging.info(f'[{tracker_name}] logging in via FlareSolverr to obtain a Cloudflare + session cookie')
-    cookie, useragent = solve_login_via_flaresolverr(
+    login_args = (
         fs_url, login_url, post_params,
         getattr(tracker_class, 'login_failure_markers', None),
+    )
+    cookie, useragent = (
+        solve_login_via_flaresolverr(*login_args, options=solver_options)
+        if solver_options else solve_login_via_flaresolverr(*login_args)
     )
     if not cookie:
         logging.error(f'[{tracker_name}] FlareSolverr login failed, skipping this run')

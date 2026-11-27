@@ -16,7 +16,7 @@ def rss_parser(rss_url, ids):
     try:
         feed = feed_parse(rss_url)
     except Exception as exc:
-        logging.error(f'[teamhd] RSS fetch/parse failed: {exc}')
+        logging.error(f'[teamhd] RSS fetch/parse failed ({type(exc).__name__})')
         return list(result_entries.values())
     feed_status = getattr(feed, 'status', None)
     if feed_status != 200:

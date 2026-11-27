@@ -1,0 +1,6 @@
+.git
+**/settings.conf
+**/secrets.conf
+**/.env
+**/.env.*
+**/__pycache__

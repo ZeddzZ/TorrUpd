@@ -65,14 +65,14 @@ With this setup put ``url = http://flaresolverr:8191/v1`` in the ``[FlareSolverr
 
 #### After first run:
 
-The first run creates config files in ``$HOME/.config/TorrUpd/`` (or ``/PATH/TO/HOST/DIR`` for Docker). Fill them in, then run again.
+The first run creates config files in ``$HOME/.config/TorrUpd/`` (or the host directory mounted at ``/config`` in Docker). Fill them in, then run again. TorrUpd ships [shared defaults](trackers/defaults.conf) and per-tracker defaults alongside the adapters. Local settings override the shipped values.
 
 **1. ``settings.conf``**
 
 Minimum to get started:
 
-- ``username`` and ``password`` in the tracker sections you use.
-- ``host``, ``username`` and ``password`` in the client section (for Transmission also set ``protocol`` and ``port``).
+- ``url`` for each tracker you use, and its credentials if required. Public trackers use their declared settings. TeamHD uses a passkey for RSS.
+- ``host`` in the client section, plus client credentials as required. For Transmission also set ``protocol`` and ``port``.
 - in ``[Settings]``: ``client`` name, and ``source`` for IDs — ``client`` to check all torrents in the client, ``file`` to check only the list from ``update.list``.
 
 Optional:
@@ -84,10 +84,17 @@ Optional:
 - ``dry_run`` in ``[Settings]`` — see [Dry run](#dry-run).
 - ``skip_tags`` in ``[Settings]`` — see [Keeping a torrent as is](#keeping-a-torrent-as-is).
 - ``url`` in tracker sections — if a tracker URL changes or you want to use a mirror (Kinozal, for one, is routinely reachable on one mirror while another is down for maintenance).
+- ``[Network]`` settings for timeout, attempts and retry delay, and tracker-specific overrides for the parameters the adapter declares.
 
 **2. ``update.list``**
 
 Topic IDs under the matching tracker sections, one ID per line (a comment may be added). Only needed when ``source`` is set to ``file``.
+
+**3. Optional local ``secrets.conf``**
+
+Put credentials in ``secrets.conf`` next to ``settings.conf``. Both files use the same section and key syntax. A declared secret is read first from the legacy ``settings.conf`` value, then overridden by ``secrets.conf``, and finally by its supported environment variable. Examples include ``TORRUPD_QBITTORRENT_PASSWORD``, ``TORRUPD_RUTRACKER_COOKIE``, and ``TORRUPD_TEAMHD_PASSKEY``. Existing installations can continue to keep credentials in their local ``settings.conf``. See the [template](examples/secrets.conf-dist).
+
+Keep populated configuration files and secret environment values outside Git. In Docker, mount the installation's config directory and supply any environment overrides at runtime.
 
 #### Cloudflare and FlareSolverr:
 
@@ -106,16 +113,16 @@ url = http://flaresolverr:8191/v1
 
 TorrUpd then uses it in two situations:
 
-- If a tracker answers with HTTP 403 at the start of a run (or, while no cookie is set, its login page does — some mirrors leave the main page open and challenge everything else), TorrUpd asks FlareSolverr to log in through it and stores the resulting cookie back into ``settings.conf``.
+- If a tracker answers with HTTP 403 at the start of a run (or, while no cookie is set, its login page does — some mirrors leave the main page open and challenge everything else), TorrUpd asks FlareSolverr to log in through it and saves the resulting cookie in the local configuration.
 - If Cloudflare raises a challenge in the middle of a run, TorrUpd asks FlareSolverr to solve it for that exact URL and merges the fresh clearance into the cookie it already has, keeping the existing login session intact.
 
 > **Note:** FlareSolverr cannot solve image CAPTCHAs. If a tracker shows one on its login form (RuTracker does), the automatic login will not go through — that case still needs a cookie copied from your browser. Challenge solving mid-run works regardless, since it needs no login.
 
-Where the login form itself carries no CAPTCHA (Kinozal, for one), the automatic path covers everything: the run starts with a 403, ends with a working session, and no cookie has to be copied by hand. A solved cookie is written back to ``settings.conf``, so later runs reach the tracker directly and FlareSolverr is only called again once the clearance expires.
+Where the login form itself carries no CAPTCHA (Kinozal, for one), FlareSolverr can establish a working session automatically. TorrUpd saves the cookie in the local ``secrets.conf`` when that file exists, or in the existing ``settings.conf`` layout otherwise. An explicit environment override takes precedence on later runs.
 
-> **Note:** saving the cookie rewrites ``settings.conf`` in full, and comments in it are not preserved.
+> **Note:** saving the cookie rewrites its destination configuration file, and comments in that file are not preserved.
 
-Without a configured FlareSolverr, TorrUpd simply relies on the cookie from ``settings.conf`` and skips a tracker if Cloudflare blocks it.
+Without a configured FlareSolverr, TorrUpd relies on the configured cookie and skips a tracker if Cloudflare blocks it.
 
 #### Dry run:
 

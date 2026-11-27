@@ -3,11 +3,11 @@
 
 import logging
 import requests
-from urllib.parse import urljoin
 from config import Conf, log_file_path
 from bencoder import bdecode, BTFailure
 from logging.handlers import RotatingFileHandler
-from tracker import RuTracker, NNMClub, TeamHD, Kinozal, BookTracker, rss_parser, resolve_tracker_access
+from trackers.cloudflare import resolve_tracker_access
+from trackers.settings import shared_defaults
 
 
 # Log rotation: torrent_updater.log is capped at LOG_MAX_BYTES, then renamed
@@ -39,24 +39,26 @@ def setup_logging(log_file):
     root.addHandler(stream_handler)
 
 
-def get_torrent(tracker, tracker_name, topic_id):
+def get_torrent(tracker, tracker_name, topic_id, attempts=None):
+    if attempts is None:
+        attempts = shared_defaults().getint('Network', 'attempts')
     torrent = None
     torrent_name = None
-    for attempt in range(5):
+    for attempt in range(attempts):
         torrent = tracker.download_torrent()
         try:
             torrent_name = bdecode(torrent)[b'info'][b'name'].decode('UTF-8')
         except BTFailure:
             logging.warning(
                 f'[{tracker_name}] topic {topic_id}: downloaded data is not a valid torrent '
-                f'(attempt {attempt + 1}/5)'
+                f'(attempt {attempt + 1}/{attempts})'
             )
             torrent = None
         else:
             break
     if not torrent_name or not torrent:
         logging.error(
-            f'[{tracker_name}] topic {topic_id}: failed to download a valid torrent after 5 attempts'
+            f'[{tracker_name}] topic {topic_id}: failed to download a valid torrent after {attempts} attempts'
         )
     return torrent_name, torrent
 
@@ -132,7 +134,9 @@ def run_through_tracker(config, sessions, tracker, trackers):
             f'[{tracker}] topic {fresh_tracker.display_id}: change detected '
             f'({fingerprint_key} differs), updating "{current_torrent["name"]}"'
         )
-        new_torrent_name, new_torrent = get_torrent(fresh_tracker, tracker, fresh_tracker.display_id)
+        new_torrent_name, new_torrent = get_torrent(
+            fresh_tracker, tracker, fresh_tracker.display_id, config.auth[tracker].get('attempts')
+        )
         if new_torrent_name and new_torrent:
             if config.dry_run:
                 logging.info(
@@ -176,95 +180,65 @@ def run_through_tracker(config, sessions, tracker, trackers):
                 )
 
 
+def prepare_tracker_access(tracker, definition, auth, config):
+    if definition.access == 'login':
+        reachable, refreshed = resolve_tracker_access(tracker, auth, definition.adapter)
+        if refreshed:
+            config.persist_cookie(tracker, auth['cookie'], auth['useragent'])
+        return reachable
+
+    attempts = auth['attempts']
+    for attempt in range(attempts):
+        try:
+            response = requests.get(auth['url'], timeout=auth['timeout'])
+        except requests.RequestException as exc:
+            logging.error(f'[{tracker}] request failed (attempt {attempt + 1}/{attempts}): {exc}')
+        else:
+            if response.status_code == 200:
+                return True
+            logging.warning(f'[{tracker}] HTTP {response.status_code} (attempt {attempt + 1}/{attempts})')
+    return False
+
+
 def main():
-    # Logging first: Conf() already reaches out to the torrent client, and
-    # whatever it reports there has to end up in the log like everything else.
+    # Conf() already reaches out to the torrent client during initialization.
     setup_logging(log_file_path())
     logging.info('TorrUpd run started')
     config = Conf()
-    sessions = {}
-    trackers = {
-        'rutracker': {
-            'incarnation': RuTracker,
-            'fingerprint': 'hash',
-            'dl_from': 'topic',
-        },
-        'nnmclub': {
-            'incarnation': NNMClub,
-            'fingerprint': 'hash',
-            'dl_from': 'topic',
-        },
-        'teamhd': {
-            'incarnation': TeamHD,
-            'fingerprint': 'total_size',
-            'rssjoin': 'rss.php?feed=dl&passkey=',
-            'dl_from': 'feed',
-        },
-        'kinozal': {
-            'incarnation': Kinozal,
-            'fingerprint': 'total_size',
-            'dl_from': 'topic',
-        },
-        'booktracker': {
-            'incarnation': BookTracker,
-            'fingerprint': 'hash',
-            'dl_from': 'topic',
-        },
-    }
-
-    # First pass: prepare RSS feed data (TeamHD only).
-    for tracker in config.tracker_ids.keys():
-        sessions[tracker] = None
-        if trackers[tracker]['dl_from'] == 'feed' and config.tracker_ids[tracker]:
-            rss_url = urljoin(config.auth[tracker]['url'], trackers[tracker]['rssjoin'])
-            rss_url = f'{rss_url}{config.auth[tracker]["passkey"]}'
-            requested = len(config.tracker_ids[tracker])
-            logging.info(f'[{tracker}] fetching RSS feed for {requested} topic(s)')
-            config.tracker_ids[tracker] = rss_parser(rss_url, config.tracker_ids[tracker])
-
-    # Second pass: reach each tracker and run updates.
-    for tracker in config.tracker_ids.keys():
-        if not config.tracker_ids[tracker]:
-            logging.info(f'[{tracker}] no topics configured, skipped')
-            continue
-        tracker_class = trackers[tracker]['incarnation']
-        if hasattr(tracker_class, 'login_url_and_params'):
-            # Cloudflare-aware path: ping first, log in through FlareSolverr
-            # only if actually blocked. See resolve_tracker_access docstring.
-            reachable, refreshed = resolve_tracker_access(tracker, config.auth[tracker], tracker_class)
-            if refreshed:
-                config.persist_cookie(
-                    tracker, config.auth[tracker]['cookie'], config.auth[tracker]['useragent']
-                )
-        else:
-            reachable = False
-            for attempt in range(5):
-                try:
-                    response = requests.get(config.auth[tracker]['url'], timeout=30)
-                except requests.RequestException as exc:
-                    logging.error(f'[{tracker}] request failed (attempt {attempt + 1}/5): {exc}')
-                    continue
-                if response.status_code == 200:
-                    reachable = True
-                    break
-                else:
-                    logging.warning(
-                        f'[{tracker}] HTTP {response.status_code} (attempt {attempt + 1}/5)'
-                    )
-        if reachable:
-            # Feed-based trackers carry a placeholder entry for every topic the
-            # feed did not cover; those are skipped in run_through_tracker, so
-            # counting them here would promise more checks than actually happen.
-            checkable = sum(
-                1 for topic_id in config.tracker_ids[tracker]
-                if not isinstance(topic_id, dict) or topic_id.get('topic_id')
-            )
-            logging.info(f'[{tracker}] reachable, checking {checkable} topic(s)')
-            run_through_tracker(config, sessions, tracker, trackers)
-        else:
-            logging.error(f'[{tracker}] unreachable, skipped')
-
+    redactor = config.log_filter()
+    handlers = tuple(logging.getLogger().handlers)
+    for handler in handlers:
+        handler.addFilter(redactor)
+    try:
+        run(config)
+    finally:
+        for handler in handlers:
+            handler.removeFilter(redactor)
     logging.info('TorrUpd run finished')
+
+
+def run(config):
+    sessions = dict.fromkeys(config.tracker_ids)
+    trackers = {key: {'incarnation': definition.adapter, 'fingerprint': definition.fingerprint}
+                for key, definition in config.registry.items()}
+
+    # Prepare feed data before the reachability checks, as in the original run.
+    for key, ids in config.tracker_ids.items():
+        prepare = config.registry[key].prepare_topics
+        if ids and prepare:
+            logging.info(f'[{key}] preparing tracker data for {len(ids)} topic(s)')
+            config.tracker_ids[key] = prepare(config.auth[key], ids)
+
+    for key, ids in config.tracker_ids.items():
+        if not ids:
+            logging.info(f'[{key}] no topics configured, skipped')
+            continue
+        if not prepare_tracker_access(key, config.registry[key], config.auth[key], config):
+            logging.error(f'[{key}] unreachable, skipped')
+            continue
+        checkable = sum(1 for topic_id in ids if not isinstance(topic_id, dict) or topic_id.get('topic_id'))
+        logging.info(f'[{key}] reachable, checking {checkable} topic(s)')
+        run_through_tracker(config, sessions, key, trackers)
 
 
 if __name__ == '__main__':

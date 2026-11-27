@@ -5,10 +5,14 @@ import re
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from trackers.base import Tracker, add_subdomain
+from trackers.settings import module_defaults, value_for
+from trackers.registry import TrackerDefinition
+
+default_encoding = module_defaults(__import__(__name__, fromlist=['']), 'Kinozal').get('encoding', 'utf-8')
 
 class Kinozal(Tracker):
 
-    default_encoding = 'windows-1251'
+    default_encoding = default_encoding
     # Deliberately just the base markers: Kinozal's own login field is
     # name="username", so NNMClub's marker would flag every successful login
     # here as rejected.
@@ -26,22 +30,23 @@ class Kinozal(Tracker):
         Kinozal's form posts straight to takelogin.php and has no submit
         field, hence no 'login' key here.
         """
-        login_url = urljoin(auth['url'], 'takelogin.php')
+        login_url = urljoin(value_for(Kinozal, auth, 'url'), value_for(Kinozal, auth, 'login_path'))
         post_params = {
             'username': auth['username'].encode('Windows-1251'),
-            'password': auth['password'],
+            'password': auth.get('password', ''),
         }
         return login_url, post_params
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.base_url = self.auth['url']
+        self.base_url = self.setting('url')
         self.login_url, login_params = self.login_url_and_params(self.auth)
         self.post_params.pop('login', None)
         self.post_params.update(login_params)
-        self.topic_url = urljoin(self.base_url, f'details.php?id={self.topic_id}')
+        self.topic_url = urljoin(self.base_url, self.setting('topic_path').format(topic_id=self.topic_id))
         self.download_url = urljoin(
-            add_subdomain(self.base_url, 'dl'), f'download.php?id={self.topic_id}'
+            add_subdomain(self.base_url, self.setting('download_host_prefix')),
+            self.setting('download_path').format(topic_id=self.topic_id),
         )
         self.fingerprint = self.get_actual_weight()
 
@@ -59,14 +64,20 @@ class Kinozal(Tracker):
 
     def get_actual_weight(self):
         weight = ''
-        for attempt in range(5):
+        try:
+            attempts = int(self.setting('size_attempts'))
+        except (TypeError, ValueError):
+            raise ValueError('invalid Kinozal size_attempts setting') from None
+        if attempts < 1:
+            raise ValueError('Kinozal size_attempts must be positive')
+        for attempt in range(attempts):
             # Must be authenticated: the tracker redirects anonymous requests
             # for topic pages to login.php, so a plain GET never sees the size.
             response = self.authenticated_get(self.topic_url)
             if response is None:
                 logging.error(
                     f'[kinozal] failed to fetch {self.topic_url} '
-                    f'(attempt {attempt + 1}/5)'
+                    f'(attempt {attempt + 1}/{attempts})'
                 )
                 continue
             # An expired or missing session lands here as the login page
@@ -75,7 +86,7 @@ class Kinozal(Tracker):
             if 'login.php' in str(getattr(response, 'url', '')):
                 logging.warning(
                     f'[kinozal] redirected to the login page from {self.topic_url} '
-                    f'(attempt {attempt + 1}/5, session cookie missing or expired)'
+                    f'(attempt {attempt + 1}/{attempts}, session cookie missing or expired)'
                 )
                 continue
             topic = BeautifulSoup(response.text, features='html.parser')
@@ -84,7 +95,7 @@ class Kinozal(Tracker):
             except AttributeError:
                 logging.warning(
                     f'[kinozal] size field not found on {self.topic_url} '
-                    f'(attempt {attempt + 1}/5, not logged in or layout changed?)'
+                    f'(attempt {attempt + 1}/{attempts}, not logged in or layout changed?)'
                 )
             else:
                 pattern = r'^[\s\./d\w]*\(([\d\,]*)\)$'
@@ -94,11 +105,19 @@ class Kinozal(Tracker):
                 else:
                     logging.warning(
                         f'[kinozal] could not parse size from {weight_field!r} on '
-                        f'{self.topic_url} (attempt {attempt + 1}/5, unexpected format '
+                        f'{self.topic_url} (attempt {attempt + 1}/{attempts}, unexpected format '
                         f'or wrong page encoding?)'
                     )
             if weight:
                 break
         if not weight:
-            logging.error(f'[kinozal] could not read size from {self.topic_url} after 5 attempts')
+            logging.error(f'[kinozal] could not read size from {self.topic_url} after {attempts} attempts')
         return weight
+
+
+TRACKER = TrackerDefinition(
+    key='kinozal', section='Kinozal', adapter=Kinozal, fingerprint='total_size',
+    access='login', order=40, requires_local_url=True,
+    settings=('url', 'encoding', 'login_path', 'topic_path', 'download_path', 'download_host_prefix', 'size_attempts'),
+    secrets=('username', 'password', 'cookie', 'useragent'),
+)
