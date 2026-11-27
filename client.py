@@ -558,7 +558,7 @@ class TM(TorrentClient):
                 logging.error(
                     f'[transmission] failed to add torrent to {data["path"]}: {exc}'
                 )
-                return
+                return False
             # Labels need RPC 16+ (Transmission 3.0). On an older daemon the
             # call above fails, so retry without them rather than lose the
             # torrent entirely.
@@ -575,6 +575,8 @@ class TM(TorrentClient):
                 logging.error(
                     f'[transmission] failed to add torrent to {data["path"]}: {retry_exc}'
                 )
+                return False
+        return True
 
     @staticmethod
     def torrent_tags(torrent):

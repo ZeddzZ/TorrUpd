@@ -7,6 +7,7 @@ from config import Conf, log_file_path
 from client import QBT
 from bencoder import bdecode, BTFailure
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from trackers.cloudflare import resolve_tracker_access
 from trackers.settings import shared_defaults
 
@@ -18,6 +19,9 @@ from trackers.settings import shared_defaults
 # file holds ~150 runs of 1000 topics; a run full of warnings is much bigger.
 LOG_MAX_BYTES = 10 * 1024 * 1024
 LOG_BACKUP_COUNT = 5
+UPDATE_HISTORY = logging.getLogger('torrupd.updates')
+UPDATE_HISTORY.setLevel(logging.INFO)
+UPDATE_HISTORY.propagate = False
 
 
 def setup_logging(log_file):
@@ -178,7 +182,14 @@ def run_through_tracker(config, sessions, tracker, trackers):
                     f'[{tracker}] topic {fresh_tracker.display_id}: removed old torrent from client, '
                     f'adding new one at {current_torrent["save_path"]}'
                 )
-                config.client.add_torrent(torrent=new_torrent, data=data)
+                if not config.client.add_torrent(torrent=new_torrent, data=data):
+                    continue
+
+            details = f'topic {fresh_tracker.display_id}'
+            if data['category']:
+                details += f', category {data["category"]}'
+            message = f'[{tracker}] {new_torrent_name} updated ({details})'
+            UPDATE_HISTORY.info('%s', ' '.join(message.replace('\t', ' ').splitlines()))
             logging.info(
                 f'[{tracker}] topic {fresh_tracker.display_id}: updated successfully — "{new_torrent_name}"'
             )
@@ -211,16 +222,26 @@ def prepare_tracker_access(tracker, definition, auth, config):
 
 def main():
     # Conf() already reaches out to the torrent client during initialization.
-    setup_logging(log_file_path())
+    log_path = Path(log_file_path())
+    setup_logging(log_path)
     logging.info('TorrUpd run started')
     config = Conf()
     redactor = config.log_filter()
     handlers = tuple(logging.getLogger().handlers)
     for handler in handlers:
         handler.addFilter(redactor)
+    history = RotatingFileHandler(
+        log_path.with_name('torrent_updates.log'), maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT, encoding='utf-8', delay=True,
+    )
+    history.setFormatter(logging.Formatter('%(asctime)s %(message)s', datefmt='%Y-%m-%d %H:%M:%S'))
+    history.addFilter(redactor)
+    UPDATE_HISTORY.addHandler(history)
     try:
         run(config)
     finally:
+        UPDATE_HISTORY.removeHandler(history)
+        history.close()
         for handler in handlers:
             handler.removeFilter(redactor)
     logging.info('TorrUpd run finished')

@@ -167,6 +167,10 @@ Each run writes a log to ``torrent_updater.log`` in the config directory (``$HOM
 
 The log file is rotated by size: once it reaches 10 MB it is renamed to ``torrent_updater.log.1`` (older ones shift to ``.2`` … ``.5``, the oldest is deleted), so at most ~60 MB of logs are kept. With 1000 topics a normal run adds roughly 70 KB, so a single file covers about 150 runs.
 
+Successful replacements are appended to ``torrent_updates.log`` in the same directory. The file is created on the first successful update and uses the same rotation and timezone as the main log. Each line includes the new torrent name, topic ID and category if present.
+
+    2026-11-28 04:15:00 [rutor] Example Release updated (topic 123456, category tv)
+
 Common messages:
 
 - ``topic <id>: up to date`` — nothing to do.
