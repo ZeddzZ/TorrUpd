@@ -154,6 +154,11 @@ An empty value disables the feature.
 
 > **Note for Transmission:** the mechanism works for both clients, but Transmission only supports labels over RPC — none of its interfaces (GTK, Qt, web) can set them. Use ``transmission-remote HOST:PORT -n user:pass -t <id> -L stasis``, keeping in mind that ``-L`` replaces the whole set of labels rather than adding to it. In qBittorrent, tags are set from the right-click menu as usual.
 
+#### qBittorrent replacement recovery
+
+Before removing the old entry, TorrUpd saves a verified ``torrupd-rollback-*.torrent`` in the local configuration directory. The removal keeps the downloaded files. If the new entry fails to appear, TorrUpd re-adds the old torrent with its save path, category, tags and run state. If the export fails, TorrUpd skips the update. If the result cannot be confirmed, the backup stays in the configuration directory and its path is logged. Check the client before using the backup to restore the old entry manually.
+
+
 #### Logs:
 
 Each run writes a log to ``torrent_updater.log`` in the config directory (``$HOME/.config/TorrUpd/`` or ``/PATH/TO/HOST/DIR`` for Docker) and to stdout, so for the Docker container the same output is available via ``docker logs torrupd``. The log covers what was checked, what was updated, and any tracker or client errors. Timestamps follow the system timezone (for Docker, set it via ``-e TZ=``, otherwise UTC is used).

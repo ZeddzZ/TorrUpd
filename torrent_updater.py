@@ -4,6 +4,7 @@
 import logging
 import requests
 from config import Conf, log_file_path
+from client import QBT
 from bencoder import bdecode, BTFailure
 from logging.handlers import RotatingFileHandler
 from trackers.cloudflare import resolve_tracker_access
@@ -164,12 +165,20 @@ def run_through_tracker(config, sessions, tracker, trackers):
                 'topic_id': topic_id,  # raw internal id — must match what topic_url is built from
                 'display_id': fresh_tracker.display_id,  # log-safe id (see TeamHD)
             }
-            config.client.remove_torrent(current_torrent['hash'])
-            logging.info(
-                f'[{tracker}] topic {fresh_tracker.display_id}: removed old torrent from client, '
-                f'adding new one at {current_torrent["save_path"]}'
-            )
-            config.client.add_torrent(torrent=new_torrent, data=data)
+            if isinstance(config.client, QBT):
+                data.update(
+                    backup_dir=config.work_dir, auto_tmm=current_torrent.get('auto_tmm', False),
+                    **config.network,
+                )
+                if not config.client.replace_torrent(new_torrent, current_torrent, data):
+                    continue
+            else:
+                config.client.remove_torrent(current_torrent['hash'])
+                logging.info(
+                    f'[{tracker}] topic {fresh_tracker.display_id}: removed old torrent from client, '
+                    f'adding new one at {current_torrent["save_path"]}'
+                )
+                config.client.add_torrent(torrent=new_torrent, data=data)
             logging.info(
                 f'[{tracker}] topic {fresh_tracker.display_id}: updated successfully — "{new_torrent_name}"'
             )

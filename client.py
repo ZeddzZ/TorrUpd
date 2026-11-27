@@ -5,12 +5,15 @@ import re
 import time
 import hashlib
 import logging
+import os
+from tempfile import NamedTemporaryFile
 from qbittorrentapi import Client as QBT_Client
 from transmission_rpc import Client as TM_Client
 from bencoder import bencode, bdecode, BTFailure
 from qbittorrentapi.torrents import TorrentDictionary
 
 from trackers.registry import discover_trackers
+from trackers.settings import network_value
 
 
 TOPIC_PATTERN = r'^https?://([A-z-]*)\..*[d=](\d*)$'
@@ -317,6 +320,122 @@ class QBT(TorrentClient):
                 )
                 return
             self.client.torrents.set_force_start(torrent_hashes=found['hash'])
+
+    def replace_torrent(self, torrent, previous, data):
+        """Replace a qBittorrent entry and roll back if the new hash is absent."""
+        old_hash = (previous.get('hash') or '').lower()
+        new_hash = torrent_infohash(torrent)
+        topic = data.get('display_id', data['topic_id'])
+        label = f'[{data["tracker"]}] topic {topic}'
+        if not old_hash or not new_hash or old_hash == new_hash:
+            logging.warning(f'{label}: replacement requires two distinct, valid infohashes')
+            return False
+        if self._wait_for_hash(new_hash, data, present=False, attempts=1) is not True:
+            logging.warning(f'{label}: replacement hash is already present or could not be checked')
+            return False
+
+        backup_path = None
+        try:
+            backup = self.client.torrents_export(torrent_hash=old_hash)
+            if not isinstance(backup, bytes) or torrent_infohash(backup) != old_hash:
+                raise ValueError('export does not match the existing infohash')
+            with NamedTemporaryFile(
+                mode='wb', prefix='torrupd-rollback-', suffix='.torrent',
+                dir=data['backup_dir'], delete=False,
+            ) as file:
+                backup_path = file.name
+                file.write(backup)
+                file.flush()
+                os.fsync(file.fileno())
+        except Exception as exc:
+            if backup_path:
+                self._remove_backup(backup_path)
+            logging.error(f'{label}: cannot save a verified backup, existing torrent kept: {exc}')
+            return False
+
+        try:
+            self.remove_torrent(old_hash)
+        except Exception as exc:
+            logging.warning(f'{label}: removal returned an error, checking qBittorrent: {exc}')
+        if self._wait_for_hash(old_hash, data, present=False) is not True:
+            logging.error(f'{label}: removal could not be confirmed, backup retained at {backup_path}')
+            return False
+
+        added = self._add_for_replacement(torrent, new_hash, data, label)
+        if added is None:
+            logging.error(f'{label}: new torrent status is unknown, backup retained at {backup_path}')
+            return False
+        if added is True:
+            if not self._restore_run_state(new_hash, data['state'], label):
+                logging.error(f'{label}: backup retained at {backup_path}')
+                return False
+        else:
+            restored = self._add_for_replacement(backup, old_hash, data, label, name=previous.get('name'))
+            if restored is not True or not self._restore_run_state(old_hash, data['state'], label):
+                logging.error(f'{label}: old torrent restoration could not be confirmed, backup retained at {backup_path}')
+                return False
+            logging.info(f'{label}: old torrent restored after failed replacement')
+
+        self._remove_backup(backup_path)
+        return added
+
+    def _add_for_replacement(self, torrent, torrent_hash, data, label, name=None):
+        auto_tmm = data.get('auto_tmm', False)
+        options = {
+            'torrent_files': torrent,
+            'category': data['category'],
+            'tags': data['tags'],
+            'save_path': data['path'],
+            'use_auto_torrent_management': auto_tmm,
+            'is_paused': True,
+        }
+        if auto_tmm:
+            options.update(download_path=data['path'], use_download_path=True)
+        if name:
+            options['rename'] = name
+        try:
+            self.client.torrents_add(**options)
+        except Exception as exc:
+            logging.warning(f'{label}: add returned an error, checking qBittorrent: {exc}')
+        return self._wait_for_hash(torrent_hash, data, present=True)
+
+    def _restore_run_state(self, torrent_hash, state, label):
+        if (state or '').lower().startswith(('paused', 'stopped')):
+            return True
+        try:
+            self.client.torrents_start(torrent_hashes=torrent_hash)
+            if state in ('forcedUP', 'forcedDL'):
+                self.client.torrents_set_force_start(enable=True, torrent_hashes=torrent_hash)
+        except Exception as exc:
+            logging.error(f'{label}: failed to restore qBittorrent run state: {exc}')
+            return False
+        return True
+
+    def _wait_for_hash(self, torrent_hash, data, present, attempts=None):
+        """Return True on the expected state, False on its opposite, or None if unknown."""
+        if attempts is None:
+            attempts = network_value(data, 'attempts')
+        delay = network_value(data, 'retry_delay')
+        for attempt in range(attempts):
+            try:
+                found = self.client.torrents_info(torrent_hashes=torrent_hash)
+                status = any(item.get('hash', '').lower() == torrent_hash for item in found)
+            except Exception as exc:
+                status = None
+                logging.warning(f'[client] could not verify torrent {torrent_hash}: {exc}')
+            if status is present:
+                return True
+            if attempt + 1 < attempts:
+                time.sleep(delay)
+        return None if status is None else False
+
+    @staticmethod
+    def _remove_backup(backup_path):
+        try:
+            os.unlink(backup_path)
+        except OSError as exc:
+            logging.warning(f'[client] could not remove rollback backup {backup_path}: {exc}')
+
 
     def find_added_torrent(self, torrent, data, attempts=5, delay=2):
         """

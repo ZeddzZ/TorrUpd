@@ -11,3 +11,4 @@ settings.conf
 secrets.conf
 .env
 .env.*
+torrupd-rollback-*.torrent
