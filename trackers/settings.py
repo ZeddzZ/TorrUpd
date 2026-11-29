@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
+QBT_UPDATE_STATE_SECTION = 'qBittorrent.UpdateState'
 
 
 def read_conf(path):

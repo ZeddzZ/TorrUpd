@@ -8,9 +8,11 @@ from typing import Callable, Optional, Tuple, Type
 
 from trackers.base import Tracker
 from trackers import adapters
+from trackers.settings import QBT_UPDATE_STATE_SECTION
 
 RESERVED_SECTIONS = {
     'network', 'settings', 'flaresolverr', 'qbittorrent', 'transmission',
+    QBT_UPDATE_STATE_SECTION.casefold(),
 }
 RESERVED_FIELDS = {
     'client', 'source', 'dry_run', 'skip_tags', 'host', 'protocol', 'port',

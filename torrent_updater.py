@@ -5,6 +5,7 @@ import logging
 import requests
 from config import Conf, log_file_path
 from client import QBT, ReplacementResult, TransmissionAddResult
+from client import UpdateStateAction
 from bencoder import bdecode, BTFailure
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -117,12 +118,16 @@ def _torrent_needs_update(tracker, fresh_tracker, current_torrent, fingerprint_k
     return True
 
 
-def _log_dry_run(tracker, fresh_tracker, current_torrent, new_torrent_name) -> None:
+def _log_dry_run(
+    tracker, fresh_tracker, current_torrent, new_torrent_name,
+    update_action: UpdateStateAction | None = None,
+) -> None:
     """Log the replacement that would be made without writing to the client."""
+    proposed_state = f'; would apply qBittorrent state action {update_action.value}' if update_action else ''
     logging.info(
         f'[{tracker}] topic {fresh_tracker.display_id}: DRY RUN — would remove '
         f'"{current_torrent["name"]}" (hash {current_torrent["hash"]}) and add new '
-        f'torrent "{new_torrent_name}" at {current_torrent["save_path"]}; '
+        f'torrent "{new_torrent_name}" at {current_torrent["save_path"]}{proposed_state}; '
         f'no changes made in the torrent client'
     )
     if new_torrent_name != current_torrent['name']:
@@ -209,20 +214,40 @@ def run_through_tracker(config, sessions, tracker, trackers):
             fingerprint_key = trackers[tracker]['fingerprint']
             if not _torrent_needs_update(tracker, fresh_tracker, current_torrent, fingerprint_key):
                 continue
+
             stage = 'downloading torrent'
             new_torrent_name, new_torrent = get_torrent(
                 fresh_tracker, tracker, fresh_tracker.display_id, config.auth[tracker].get('attempts')
             )
             if not (new_torrent_name and new_torrent):
                 continue
+
+            update_action = None
+            if isinstance(config.client, QBT):
+                # Read the live state after the network download so the policy
+                # decision does not age while waiting for tracker data.
+                stage = 'refreshing client metadata'
+                current_torrent = config.client.refresh_torrent(current_torrent)
+                update_action = config.client.update_state_action(current_torrent)
+                if update_action in (UpdateStateAction.DEFER, UpdateStateAction.SKIP):
+                    status = str(current_torrent.get('state') or 'unknown')
+                    logging.info(
+                        f'[{tracker}] topic {fresh_tracker.display_id}: qBittorrent state '
+                        f'{status} policy is {update_action.value}, left unchanged'
+                    )
+                    continue
+
             if config.dry_run:
-                _log_dry_run(tracker, fresh_tracker, current_torrent, new_torrent_name)
+                _log_dry_run(
+                    tracker, fresh_tracker, current_torrent, new_torrent_name, update_action
+                )
                 continue
-            # The client is read once per run, so state/path/tags come from a
-            # snapshot taken before the trackers were walked. Only torrents
-            # that are actually being updated are re-read, one request each.
-            stage = 'refreshing client metadata'
-            current_torrent = config.client.refresh_torrent(current_torrent)
+
+            # qBittorrent already has fresh metadata from policy evaluation.
+            # Transmission retains its targeted refresh on real update only.
+            if not isinstance(config.client, QBT):
+                stage = 'refreshing client metadata'
+                current_torrent = config.client.refresh_torrent(current_torrent)
             data = {
                 'category': current_torrent['category'],
                 'tags': current_torrent['tags'],

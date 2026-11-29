@@ -12,7 +12,7 @@ from urllib.parse import quote, quote_plus
 
 from client import QBT, TM, TorrentClient
 from trackers.registry import discover_trackers
-from trackers.settings import adapter_defaults, read_conf, shared_defaults
+from trackers.settings import QBT_UPDATE_STATE_SECTION, adapter_defaults, read_conf, shared_defaults
 
 
 CLIENT_SECTIONS = {
@@ -174,10 +174,11 @@ class Conf:
                 tracker_auth.update({f'solver_{field}': value for field, value in solver_options.items()})
             self.auth[key] = tracker_auth
 
+        selected_client = self.read_config('Settings', 'client').lower()
         for key, (section, fields) in CLIENT_SECTIONS.items():
             values = self.options(section)
             self.auth[key] = {field: self.read_config(section, field) for field in fields}
-            selected = key == self.read_config('Settings', 'client').lower()
+            selected = key == selected_client
             timing_values = values if selected else dict(self.defaults.items(section))
             timing_fields = CLIENT_TIMING_FIELDS[key]
             timing_values = {
@@ -186,6 +187,9 @@ class Conf:
             }
             self.auth[key].update(typed_values(section, timing_values, timing_fields))
             self.auth[key].update(self.secret_values(key, section, CLIENT_SECRETS))
+
+        if selected_client == 'qbittorrent' and self.config.has_section(QBT_UPDATE_STATE_SECTION):
+            self.auth['qbittorrent']['update_state'] = dict(self.config.items(QBT_UPDATE_STATE_SECTION))
 
         self.client = self.generate_client()
         if isinstance(self.client, TorrentClient):

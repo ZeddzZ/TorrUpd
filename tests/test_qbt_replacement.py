@@ -247,6 +247,7 @@ class QBTReplacementTests(unittest.TestCase):
 
     def test_unconfirmed_running_state_retains_backup(self):
         self.data['state'] = self.previous['state'] = 'downloading'
+        self.present[self.old_hash]['state'] = 'downloading'
         self.api.torrents_start.side_effect = RuntimeError('start unavailable')
         self.assertIs(self.replace(), ReplacementResult.NEEDS_REVIEW)
         self.assertIn(self.new_hash, self.present)

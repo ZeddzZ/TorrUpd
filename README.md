@@ -115,6 +115,21 @@ The following optional values belong in ``settings.conf``. Missing keys use the 
 
 Attempt counts must be positive integers. Timeouts must be positive and retry delays can be zero. If preflight needs another check, it waits for the configured ``[Network] retry_delay``.
 
+##### qBittorrent state after an update
+
+The optional `[qBittorrent.UpdateState]` section in `settings.conf` controls replacement. Add only the keys you want to override. Missing keys use the packaged defaults.
+
+| Key | Default | Old torrent state |
+| --- | --- | --- |
+| `downloading`, `seeding`, `completed` | `start` | Normal downloading or seeding. At 100%, completed takes precedence over these two normal states. |
+| `stopped` | `stop` | Stopped or paused, including at 100%. |
+| `queued`, `stalled` | `start` | Waiting for a queue slot or peers. Normal start respects the queue. |
+| `forced` | `force_start` | Forced downloading or seeding. |
+| `checking`, `moving`, `allocating`, `fetching_metadata` | `defer` | Checking data, moving files, allocating disk space, or fetching metadata. |
+| `error`, `missing_files`, `unknown` | `skip` | Client error, missing data, or an unrecognized state. |
+
+Actions are `start`, `stop`, `force_start`, `defer` and `skip`. Transient, error, missing-file and unknown states accept `defer` or `skip`. Both leave the original entry in place and log the reason. A later run evaluates the state again. The policy also appears in dry-run output. If a replacement is rolled back, TorrUpd uses the original run state for the restored entry.
+
 **2. ``update.list``**
 
 Topic IDs under the matching tracker sections, one ID per line (a comment may be added). Only needed when ``source`` is set to ``file``.

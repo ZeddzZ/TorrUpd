@@ -16,7 +16,9 @@ from bencoder import bencode, bdecode, BTFailure
 from qbittorrentapi.torrents import TorrentDictionary
 
 from trackers.registry import TrackerDefinition, discover_trackers
-from trackers.settings import configured_value, network_value
+from trackers.settings import (
+    QBT_UPDATE_STATE_SECTION, configured_value, network_value, shared_defaults,
+)
 
 
 TOPIC_PATTERN = r'^https?://([A-z-]*)\..*[d=](\d*)$'
@@ -50,6 +52,60 @@ class HashPresence(Enum):
     PRESENT = auto()
     ABSENT = auto()
     UNKNOWN = auto()
+
+
+class UpdateStateAction(Enum):
+    """Configured post-replacement action for the existing torrent state."""
+
+    START = 'start'
+    STOP = 'stop'
+    FORCE_START = 'force_start'
+    DEFER = 'defer'
+    SKIP = 'skip'
+
+
+_UPDATE_STATE_KEYS = frozenset({
+    'downloading', 'seeding', 'completed', 'stopped', 'queued', 'stalled',
+    'forced', 'checking', 'moving', 'allocating', 'fetching_metadata',
+    'error', 'missing_files', 'unknown',
+})
+_ACTIVE_UPDATE_STATE_KEYS = frozenset({
+    'downloading', 'seeding', 'completed', 'stopped', 'queued', 'stalled', 'forced',
+})
+_RAW_UPDATE_STATES = {
+    'error': 'error',
+    'missingfiles': 'missing_files',
+    'uploading': 'seeding',
+    'pausedup': 'stopped',
+    'stoppedup': 'stopped',
+    'pauseddl': 'stopped',
+    'stoppeddl': 'stopped',
+    'paused': 'stopped',
+    'stopped': 'stopped',
+    'queuedup': 'queued',
+    'queueddl': 'queued',
+    'stalledup': 'stalled',
+    'stalleddl': 'stalled',
+    'checkingup': 'checking',
+    'checkingdl': 'checking',
+    'checkingresumedata': 'checking',
+    'forcedup': 'forced',
+    'forceddl': 'forced',
+    'allocating': 'allocating',
+    'downloading': 'downloading',
+    'metadl': 'fetching_metadata',
+    'forcedmetadl': 'fetching_metadata',
+    'moving': 'moving',
+    'completed': 'completed',
+    'seeding': 'seeding',
+}
+
+
+def _completed_progress(torrent: Mapping[str, Any]) -> bool:
+    try:
+        return float(torrent.get('progress') or 0) >= 1.0
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def torrent_infohash(torrent: bytes) -> str:
@@ -299,11 +355,86 @@ class QBT(TorrentClient):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._update_state_policy_cache = None
+        self._update_state_policy()
         self.client = self.generate_client()
         self.force_state = 'forcedUP'
         # Whether torrents_info() carries the comment field: decided once, by
         # the presence of the key rather than by a version number.
         self.comment_in_info = None
+
+    def _update_state_policy(self) -> dict[str, UpdateStateAction]:
+        """Load and validate state actions, merging local values over defaults."""
+        cached = getattr(self, '_update_state_policy_cache', None)
+        if cached is not None:
+            return cached
+
+        defaults = shared_defaults()
+        if not defaults.has_section(QBT_UPDATE_STATE_SECTION):
+            raise ValueError('missing packaged qBittorrent update-state defaults')
+        policy = {key.lower(): value.strip().casefold()
+                  for key, value in defaults.items(QBT_UPDATE_STATE_SECTION)}
+        local = getattr(self, 'auth', {}).get('update_state', {}) or {}
+        if not isinstance(local, Mapping):
+            raise ValueError('invalid configured qBittorrent update-state policy')
+        for key, value in local.items():
+            normalized_key = str(key).strip().lower()
+            if normalized_key not in _UPDATE_STATE_KEYS:
+                raise ValueError('unknown qBittorrent update-state setting')
+            policy[normalized_key] = str(value).strip().casefold()
+
+        actions = {action.value: action for action in UpdateStateAction}
+        result = {}
+        for key in _UPDATE_STATE_KEYS:
+            action_name = policy.get(key, '')
+            action = actions.get(action_name)
+            allowed = ({'start', 'stop', 'force_start', 'defer', 'skip'}
+                       if key in _ACTIVE_UPDATE_STATE_KEYS else {'defer', 'skip'})
+            if action is None or action_name not in allowed:
+                raise ValueError(f'invalid qBittorrent update-state action for {key}')
+            result[key] = action
+        self._update_state_policy_cache = result
+        return result
+
+    @staticmethod
+    def _normalized_state_category(torrent: Mapping[str, Any]) -> str:
+        """Map a qBittorrent raw state to a stable policy category."""
+        raw_state = str(torrent.get('state') or '').strip().casefold()
+        category = _RAW_UPDATE_STATES.get(raw_state, 'unknown')
+        # Stopped states are deliberately classified before progress so a
+        # stopped, fully downloaded torrent remains stopped.
+        if category == 'downloading' and _completed_progress(torrent):
+            return 'completed'
+        if category == 'seeding' and _completed_progress(torrent):
+            return 'completed'
+        return category
+
+    def update_state_action(self, torrent: Mapping[str, Any]) -> UpdateStateAction:
+        """Return the configured post-replacement action for a live torrent."""
+        category = self._normalized_state_category(torrent)
+        return self._update_state_policy()[category]
+
+    def _apply_update_state_action(
+        self, torrent_hash: str, action: UpdateStateAction, label: str,
+    ) -> bool:
+        """Apply the configured state to a confirmed replacement hash."""
+        try:
+            if action is UpdateStateAction.STOP:
+                # Replacement torrents are added paused, which already
+                # satisfies Stop without another state-changing RPC.
+                return True
+            elif action is UpdateStateAction.START:
+                self.client.torrents_start(torrent_hashes=torrent_hash)
+            elif action is UpdateStateAction.FORCE_START:
+                self.client.torrents_start(torrent_hashes=torrent_hash)
+                self.client.torrents_set_force_start(enable=True, torrent_hashes=torrent_hash)
+            else:
+                logging.error(f'{label}: unsafe update-state action reached qBittorrent apply step')
+                return False
+        except Exception as exc:
+            logging.error(f'{label}: failed to apply qBittorrent update-state action (%s)', type(exc).__name__)
+            return False
+        return True
 
     def generate_client(self) -> QBT_Client:
         rpc_timeout = configured_value(
@@ -352,15 +483,19 @@ class QBT(TorrentClient):
         torrent that was still checking back then. One targeted request right
         before the update, only for torrents that are really being updated.
         """
-        torrent_hash = torrent.get('hash')
+        torrent_hash = str(torrent.get('hash') or '').lower()
         if not torrent_hash:
-            return torrent
+            raise ValueError('cannot refresh qBittorrent record without an infohash')
         try:
             fresh = self.client.torrents_info(torrent_hashes=torrent_hash)
         except Exception as exc:
-            logging.warning(f'[client] failed to re-read torrent {torrent_hash}: {exc}')
-            return torrent
-        return fresh[0] if fresh else torrent
+            raise RuntimeError(
+                f'qBittorrent live torrent lookup failed ({type(exc).__name__})'
+            ) from None
+        for item in fresh or []:
+            if str(item.get('hash') or '').lower() == torrent_hash:
+                return item
+        raise RuntimeError('qBittorrent live torrent lookup returned no matching record')
 
     def remove_torrent(self, torrent_info: TorrentDictionary | str) -> None:
         torrent_hash = ''
@@ -401,11 +536,16 @@ class QBT(TorrentClient):
     def replace_torrent(
         self, torrent: bytes, previous: Mapping[str, Any], data: Mapping[str, Any],
     ) -> ReplacementResult:
-        """Replace a qBittorrent entry and roll back if the new hash is absent."""
+        """Replace a freshly-read qBittorrent entry; roll back if add is absent."""
         old_hash = (previous.get('hash') or '').lower()
         new_hash = torrent_infohash(torrent)
         topic = data.get('display_id', data['topic_id'])
         label = f'[{data["tracker"]}] topic {topic}'
+        action = self.update_state_action(previous)
+        if action in (UpdateStateAction.DEFER, UpdateStateAction.SKIP):
+            state = str(previous.get('state') or 'unknown')
+            logging.info(f'{label}: qBittorrent state {state} policy is {action.value}, left unchanged')
+            return ReplacementResult.SKIPPED
         if not old_hash or not new_hash or old_hash == new_hash:
             logging.warning(f'{label}: replacement requires two distinct, valid infohashes')
             return ReplacementResult.SKIPPED
@@ -436,12 +576,12 @@ class QBT(TorrentClient):
             logging.error(f'{label}: new torrent status is unknown, backup retained at {backup_path}')
             return ReplacementResult.NEEDS_REVIEW
         if added is HashPresence.PRESENT:
-            if not self._restore_run_state(new_hash, data['state'], label):
+            if not self._apply_update_state_action(new_hash, action, label):
                 logging.error(f'{label}: backup retained at {backup_path}')
                 return ReplacementResult.NEEDS_REVIEW
         else:
             restored = self._add_for_replacement(backup, old_hash, data, label, name=previous.get('name'))
-            if restored is not HashPresence.PRESENT or not self._restore_run_state(old_hash, data['state'], label):
+            if restored is not HashPresence.PRESENT or not self._restore_run_state(old_hash, previous.get('state'), label):
                 logging.error(f'{label}: old torrent restoration could not be confirmed, backup retained at {backup_path}')
                 return ReplacementResult.NEEDS_REVIEW
             logging.info(f'{label}: old torrent restored after failed replacement')
