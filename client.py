@@ -418,24 +418,10 @@ class QBT(TorrentClient):
             logging.warning(f'{label}: replacement hash is already present or could not be checked')
             return ReplacementResult.SKIPPED
 
-        backup_path = None
-        try:
-            backup = self.client.torrents_export(torrent_hash=old_hash)
-            if not isinstance(backup, bytes) or torrent_infohash(backup) != old_hash:
-                raise ValueError('export does not match the existing infohash')
-            with NamedTemporaryFile(
-                mode='wb', prefix='torrupd-rollback-', suffix='.torrent',
-                dir=data['backup_dir'], delete=False,
-            ) as file:
-                backup_path = file.name
-                file.write(backup)
-                file.flush()
-                os.fsync(file.fileno())
-        except Exception as exc:
-            if backup_path:
-                self._remove_backup(backup_path)
-            logging.error(f'{label}: cannot save a verified backup, existing torrent kept: {exc}')
+        saved = self._save_replacement_backup(old_hash, data, label)
+        if saved is None:
             return ReplacementResult.SKIPPED
+        backup, backup_path = saved
 
         try:
             self.remove_torrent(old_hash)
@@ -462,6 +448,30 @@ class QBT(TorrentClient):
 
         self._remove_backup(backup_path)
         return ReplacementResult.UPDATED if added is HashPresence.PRESENT else ReplacementResult.ROLLED_BACK
+
+    def _save_replacement_backup(
+        self, old_hash: str, data: Mapping[str, Any], label: str,
+    ) -> tuple[bytes, str] | None:
+        """Persist verified metainfo and return its bytes and path, or None."""
+        backup_path = None
+        try:
+            backup = self.client.torrents_export(torrent_hash=old_hash)
+            if not isinstance(backup, bytes) or torrent_infohash(backup) != old_hash:
+                raise ValueError('export does not match the existing infohash')
+            with NamedTemporaryFile(
+                mode='wb', prefix='torrupd-rollback-', suffix='.torrent',
+                dir=data['backup_dir'], delete=False,
+            ) as file:
+                backup_path = file.name
+                file.write(backup)
+                file.flush()
+                os.fsync(file.fileno())
+        except Exception as exc:
+            if backup_path:
+                self._remove_backup(backup_path)
+            logging.error(f'{label}: cannot save a verified backup, existing torrent kept: {exc}')
+            return None
+        return backup, backup_path
 
     def _add_for_replacement(
         self, torrent: bytes, torrent_hash: str, data: Mapping[str, Any], label: str,
