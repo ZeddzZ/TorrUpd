@@ -39,7 +39,7 @@ class RuTracker(Tracker):
         self.magnet_find = {'class': 'magnet-link'}
         self.fingerprint = self.get_actual_hash()
 
-    def download_torrent(self):
+    def download_torrent(self) -> bytes | None:
         response = self.authenticated_get(self.download_url)
         if response is None:
             return None

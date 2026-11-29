@@ -146,7 +146,7 @@ class Rutor(Tracker):
             logging.warning(f'[rutor] topic {self.display_id}: {resource} request failed ({type(exc).__name__})')
         return None
 
-    def download_torrent(self):
+    def download_torrent(self) -> bytes:
         if not self.download_url:
             return b''
         response = self._get(self.download_url, 'download')

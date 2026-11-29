@@ -145,7 +145,7 @@ class BookTracker(Tracker):
             return
         self.download_url = urljoin(self.base_url, href)
 
-    def download_torrent(self):
+    def download_torrent(self) -> bytes | None:
         if not self.download_url:
             # Only reached if the link was missing on the page fetched in
             # __init__ (e.g. the session was not logged in yet at that

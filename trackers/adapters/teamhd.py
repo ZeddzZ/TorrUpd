@@ -36,7 +36,7 @@ class TeamHD(Tracker):
         self.base_url = extract_base_url(self.download_url)
         self.topic_url = urljoin(self.base_url, self.setting('topic_path').format(topic_id=self.topic_id['topic_id']))
 
-    def download_torrent(self):
+    def download_torrent(self) -> bytes | None:
         try:
             response = requests.get(self.download_url, timeout=network_value(self.auth, 'timeout'))
         except RequestException as exc:

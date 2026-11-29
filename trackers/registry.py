@@ -22,6 +22,16 @@ PRIVATE_FIELDS = {'username', 'password', 'cookie', 'useragent', 'passkey', 'ann
 
 @dataclass(frozen=True)
 class TrackerDefinition:
+    """Describe an adapter in the module's ``TRACKER`` export.
+
+    ``key`` identifies the tracker and ``section`` names its .conf section.
+    ``settings`` and ``secrets`` declare public and private configuration
+    fields. ``requires_local_url`` requires the user to configure the URL
+    explicitly. ``access`` selects public or login handling, ``fingerprint``
+    selects the client field to compare, and ``order`` sets processing order.
+    ``topic_parser`` may extract an exact ID from a client comment, and
+    ``prepare_topics`` may resolve a list of IDs into adapter-specific inputs.
+    """
     key: str
     section: str
     adapter: Type[Tracker]
@@ -35,7 +45,7 @@ class TrackerDefinition:
     requires_local_url: bool = False
 
 
-def discover_trackers(*, skip_failed_imports=False):
+def discover_trackers(*, skip_failed_imports: bool = False) -> dict[str, TrackerDefinition]:
     """Import adapter modules, validate their definitions, and sort by order.
 
     Importing an adapter must only load code and adjacent config; discovery

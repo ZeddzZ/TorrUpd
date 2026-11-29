@@ -3,6 +3,7 @@
 import re
 import time
 import logging
+from typing import Any
 from bs4 import BeautifulSoup
 from curl_cffi import requests
 from curl_cffi.requests.exceptions import RequestException
@@ -15,18 +16,25 @@ from .cloudflare import (
 )
 from .settings import module_defaults, network_value
 
-def extract_base_url(url):
+def extract_base_url(url: str) -> str:
     split_url = urlsplit(url)
     base_url = urlunsplit((split_url.scheme, split_url.netloc, '', '', ''))
     return str(base_url)
 
-def add_subdomain(url, subdomain):
+def add_subdomain(url: str, subdomain: str) -> str:
     scheme = urlparse(url).scheme
     netloc = urlparse(url).netloc
     url_sub = urlunsplit((scheme, f'{subdomain}.{netloc}', '', '', ''))
     return url_sub
 
 class Tracker:
+    """Base adapter for one tracker topic or prepared feed entry.
+
+    Concrete adapters set ``fingerprint`` to the current hash or size as a
+    string, using an empty string when comparison is unavailable. They implement
+    ``download_torrent`` to supply metainfo to the updater. The ``auth``
+    dictionary is shared across topics and may receive refreshed credentials.
+    """
 
     # Fallback used to decode page text when the server does not declare a
     # charset in its Content-Type header. A declared charset always wins, so
@@ -38,7 +46,10 @@ class Tracker:
     # Extended per tracker with that tracker's own login-form field names.
     login_failure_markers = LOGIN_FAILURE_MARKERS
 
-    def __init__(self, auth, topic_id, session=None):
+    def __init__(
+        self, auth: dict[str, Any], topic_id: str | int | dict[str, str],
+        session: requests.Session | None = None,
+    ) -> None:
         self.auth = auth
         self.settings = module_defaults(self.__class__, self.__class__.__name__)
         self.default_encoding = self.setting('encoding', self.default_encoding)
@@ -63,7 +74,7 @@ class Tracker:
         if self.auth.get('useragent'):
             self.request_headers['User-Agent'] = self.auth['useragent']
 
-    def setting(self, name, fallback=''):
+    def setting(self, name: str, fallback: str = '') -> Any:
         """Resolve caller/legacy values before the adapter's public defaults."""
         if name == 'url' and name in self.auth:
             return self.auth[name]
@@ -72,7 +83,8 @@ class Tracker:
             return value
         return self.settings.get(name, fallback)
 
-    def get_actual_hash(self):
+    def get_actual_hash(self) -> str:
+        """Fetch the topic and return its magnet hash, or an empty string."""
         response = self.authenticated_get(self.topic_url)
         self.last_topic_response = response
         if response is None:
@@ -86,7 +98,7 @@ class Tracker:
             torrent_hash = ''
         return torrent_hash
 
-    def _build_display_id(self):
+    def _build_display_id(self) -> str:
         """
         For trackers addressed by post id (the `p=` query param — nnmclub,
         booktracker), self.topic_id is that post id: it's what actually came
@@ -107,7 +119,8 @@ class Tracker:
             return f'{self.topic_id} ({match.group(1)})'
         return str(self.topic_id)
 
-    def create_session(self):
+    def create_session(self) -> None:
+        """Create the HTTP session and attempt login with the adapter's form."""
         self.session = requests.Session(
             impersonate='chrome', default_encoding=self.default_encoding
         )
@@ -119,8 +132,10 @@ class Tracker:
         except RequestException as exc:
             logging.error(f'login request to {self.login_url} failed: {exc}')
 
-    def authenticated_get(self, url, attempts=None):
+    def authenticated_get(self, url: str, attempts: int | None = None) -> requests.Response | None:
         """
+        Return the response, or None if request attempts are exhausted.
+
         Fetch `url` the way this run resolved for the tracker: if a cookie is
         present (manual override, or one obtained via FlareSolverr for a
         Cloudflare-blocked tracker), use it directly — no login step needed,
@@ -155,7 +170,7 @@ class Tracker:
         if not use_cookie and not self.session:
             self.create_session()
 
-        def fetch():
+        def fetch() -> requests.Response:
             if use_cookie:
                 return requests.get(
                     url, headers=self.request_headers, impersonate='chrome',
@@ -187,7 +202,7 @@ class Tracker:
         logging.error(f'request to {url} failed after {attempts} attempts')
         return None
 
-    def _refresh_cf_cookie_merged(self, target_url=None):
+    def _refresh_cf_cookie_merged(self, target_url: str | None = None) -> bool:
         fs_url = self.auth.get('flaresolverr')
         if not fs_url:
             return False
@@ -248,5 +263,5 @@ class Tracker:
         return True
 
     def download_torrent(self) -> bytes | None:
-        """Return metainfo bytes, or None when no usable torrent is available."""
+        """Return metainfo bytes, or None if unavailable. Empty bytes also signal failure."""
         pass

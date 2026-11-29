@@ -50,7 +50,7 @@ class Kinozal(Tracker):
         )
         self.fingerprint = self.get_actual_weight()
 
-    def download_torrent(self):
+    def download_torrent(self) -> bytes | None:
         # Was self.session.get(), bypassing the cookie entirely: in cookie
         # mode the session is empty, so create_session() would POST to
         # takelogin.php on the main domain — the one behind Cloudflare — and

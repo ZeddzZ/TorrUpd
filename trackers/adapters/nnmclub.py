@@ -38,7 +38,7 @@ class NNMClub(Tracker):
         self.fingerprint = self.get_actual_hash()
         self.display_id = self._build_display_id()
 
-    def download_torrent(self):
+    def download_torrent(self) -> bytes | None:
         response = self.authenticated_get(self.topic_url)
         if response is None:
             return None

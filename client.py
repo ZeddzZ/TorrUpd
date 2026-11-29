@@ -6,14 +6,16 @@ import time
 import hashlib
 import logging
 import os
+from collections.abc import Iterable, Mapping
 from enum import Enum, auto
 from tempfile import NamedTemporaryFile
+from typing import Any
 from qbittorrentapi import Client as QBT_Client
-from transmission_rpc import Client as TM_Client
+from transmission_rpc import Client as TM_Client, Torrent as TM_Torrent
 from bencoder import bencode, bdecode, BTFailure
 from qbittorrentapi.torrents import TorrentDictionary
 
-from trackers.registry import discover_trackers
+from trackers.registry import TrackerDefinition, discover_trackers
 from trackers.settings import network_value
 
 
@@ -50,7 +52,7 @@ class HashPresence(Enum):
     UNKNOWN = auto()
 
 
-def torrent_infohash(torrent):
+def torrent_infohash(torrent: bytes) -> str:
     """
     The v1 infohash of a torrent file: sha1 of its bencoded info dict — the
     same id the client keys torrents by. Computed locally so that a
@@ -66,7 +68,10 @@ def torrent_infohash(torrent):
     return hashlib.sha1(bencode(info)).hexdigest()
 
 
-def parse_topic(comment, pattern=TOPIC_PATTERN, registry=None):
+def parse_topic(
+    comment: str | None, pattern: str | re.Pattern[str] = TOPIC_PATTERN,
+    registry: Mapping[str, TrackerDefinition] | None = None,
+) -> tuple[str, str] | None:
     """
     (tracker, topic_id) out of a torrent comment, or None if the comment is
     not a topic URL we understand. The comment may carry an explicit port
@@ -102,7 +107,7 @@ def parse_topic(comment, pattern=TOPIC_PATTERN, registry=None):
     return tracker_name, topic_id
 
 
-def topic_key(topic_id):
+def topic_key(topic_id: str | dict[str, str] | None) -> str:
     """
     The plain id to match on. For TeamHD topic_id is the whole RSS entry
     (a dict), everywhere else it is already a string.
@@ -113,7 +118,15 @@ def topic_key(topic_id):
 
 
 class TorrentClient:
-    def __init__(self, auth, skip_tags=None):
+    """Base wrapper for qBittorrent and Transmission.
+
+    Concrete clients implement RPC access and expose mapping-like records
+    for snapshot and topic lookups. The snapshot excludes protected torrents
+    and represents one run. Use the live lookup methods when a recent change
+    must be visible immediately.
+    """
+
+    def __init__(self, auth: dict[str, Any], skip_tags: set[str] | None = None) -> None:
         self.auth = auth
         self.skip_tags = skip_tags or set()
         self.client = None
@@ -127,16 +140,18 @@ class TorrentClient:
         self.index = {}
         self.registry = None
 
-    def tracker_definitions(self):
+    def tracker_definitions(self) -> dict[str, TrackerDefinition]:
+        """Return the run's tracker registry, discovering it on first use if needed."""
         if self.registry is None:
             self.registry = discover_trackers()
         return self.registry
 
     @staticmethod
-    def torrent_tags(torrent):
+    def torrent_tags(torrent: Mapping[str, Any]) -> list[str]:
+        """Return the torrent's tags or labels as a list of strings."""
         return []
 
-    def skipped(self, torrent):
+    def skipped(self, torrent: Mapping[str, Any]) -> bool:
         """
         A torrent carrying one of the skip_tags is left alone entirely: it is
         neither collected from the client nor checked on the tracker. Handy for
@@ -147,34 +162,39 @@ class TorrentClient:
         tags = {tag.lower() for tag in self.torrent_tags(torrent)}
         return bool(self.skip_tags & tags)
 
-    def log_skipped(self, count):
+    def log_skipped(self, count: int) -> None:
+        """Log how many torrents were excluded by tag when the count is nonzero."""
         if count:
             logging.info(
                 f'[client] {count} torrent(s) excluded by tag '
                 f'({", ".join(sorted(self.skip_tags))})'
             )
 
-    def generate_client(self):
+    def generate_client(self) -> QBT_Client | TM_Client | None:
+        """Create the underlying RPC client using the configured connection settings."""
         pass
 
-    def iter_torrents(self):
-        """Every torrent in the client, in the shape the rest of the code expects."""
+    def iter_torrents(self) -> Iterable[Mapping[str, Any]]:
+        """Yield torrent records in the common mapping shape used by the updater."""
         return []
 
-    def torrent_comment(self, torrent):
+    def torrent_comment(self, torrent: Mapping[str, Any]) -> str:
+        """Return the torrent comment, or an empty string if none is available."""
         return torrent.get('comment') or ''
 
-    def refresh_torrent(self, torrent):
-        """Re-read a single torrent, straight from the client."""
+    def refresh_torrent(self, torrent: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Re-read a single torrent or return the supplied record as a fallback."""
         return torrent
 
-    def get_torrent_by_hash(self, torrent_hash):
+    def get_torrent_by_hash(self, torrent_hash: str) -> TorrentDictionary | TM_Torrent | None:
+        """Look up an infohash in the live client and return its native record."""
         pass
 
-    def remove_torrent(self, torrent_info):
+    def remove_torrent(self, torrent_info: TorrentDictionary | str) -> None:
+        """Remove a client entry by hash or qBittorrent record while preserving files."""
         pass
 
-    def build_snapshot(self):
+    def build_snapshot(self) -> None:
         """
         Walk the client once and keep what was read.
 
@@ -211,12 +231,16 @@ class TorrentClient:
         self.entries = entries
         self.index = index
 
-    def snapshot(self):
+    def snapshot(self) -> list[tuple[Mapping[str, Any], str]]:
+        """Return the cached (torrent, comment) pairs, building them on first use."""
         if self.entries is None:
             self.build_snapshot()
         return self.entries
 
-    def get_torrent_by_topic(self, tracker, topic_id):
+    def get_torrent_by_topic(
+        self, tracker: str, topic_id: str | dict[str, str] | None,
+    ) -> Mapping[str, Any] | None:
+        """Find a torrent by tracker and topic ID in the snapshot, if present."""
         self.snapshot()
         key = topic_key(topic_id)
         if not key:
@@ -234,7 +258,9 @@ class TorrentClient:
                 return torrent
         return None
 
-    def search_torrent_by_topic(self, tracker, topic_id):
+    def search_torrent_by_topic(
+        self, tracker: str, topic_id: str | dict[str, str] | None,
+    ) -> Mapping[str, Any] | None:
         """
         Same search, but straight against the client instead of the snapshot.
         Only for the rare spot where the snapshot is knowingly out of date:
@@ -260,7 +286,8 @@ class TorrentClient:
                               tracker, position, type(exc).__name__)
         return None
 
-    def all_topics(self):
+    def all_topics(self) -> dict[str, list[str]]:
+        """Group the topic IDs indexed in the snapshot by tracker key."""
         self.snapshot()
         topics = {}
         for tracker_name, topic_id in self.index:
@@ -278,7 +305,7 @@ class QBT(TorrentClient):
         # the presence of the key rather than by a version number.
         self.comment_in_info = None
 
-    def generate_client(self):
+    def generate_client(self) -> QBT_Client:
         client = QBT_Client(
             host=self.auth['host'],
             username=self.auth['username'],
@@ -287,7 +314,7 @@ class QBT(TorrentClient):
         )
         return client
 
-    def get_torrent_by_hash(self, torrent_hash):
+    def get_torrent_by_hash(self, torrent_hash: str) -> TorrentDictionary:
         torrent = self.client.torrents_info(torrent_hashes=torrent_hash)[0]
         return torrent
 
@@ -330,7 +357,7 @@ class QBT(TorrentClient):
             return torrent
         return fresh[0] if fresh else torrent
 
-    def remove_torrent(self, torrent_info):
+    def remove_torrent(self, torrent_info: TorrentDictionary | str) -> None:
         torrent_hash = ''
         if isinstance(torrent_info, TorrentDictionary):
             torrent_hash = torrent_info['hash']
@@ -338,7 +365,7 @@ class QBT(TorrentClient):
             torrent_hash = torrent_info
         self.client.torrents_delete(delete_files=False, torrent_hashes=torrent_hash)
 
-    def add_torrent(self, torrent, data):
+    def add_torrent(self, torrent: bytes, data: Mapping[str, Any]) -> None:
         # For TeamHD data['topic_id'] is the whole RSS entry (dict) — it stays
         # raw because find_added_torrent() matches on it, but only the plain id
         # is ever put in a log line.
@@ -366,7 +393,9 @@ class QBT(TorrentClient):
                 return
             self.client.torrents.set_force_start(torrent_hashes=found['hash'])
 
-    def replace_torrent(self, torrent, previous, data) -> ReplacementResult:
+    def replace_torrent(
+        self, torrent: bytes, previous: Mapping[str, Any], data: Mapping[str, Any],
+    ) -> ReplacementResult:
         """Replace a qBittorrent entry and roll back if the new hash is absent."""
         old_hash = (previous.get('hash') or '').lower()
         new_hash = torrent_infohash(torrent)
@@ -424,7 +453,10 @@ class QBT(TorrentClient):
         self._remove_backup(backup_path)
         return ReplacementResult.UPDATED if added is HashPresence.PRESENT else ReplacementResult.ROLLED_BACK
 
-    def _add_for_replacement(self, torrent, torrent_hash, data, label, name=None):
+    def _add_for_replacement(
+        self, torrent: bytes, torrent_hash: str, data: Mapping[str, Any], label: str,
+        name: str | None = None,
+    ) -> HashPresence:
         auto_tmm = data.get('auto_tmm', False)
         options = {
             'torrent_files': torrent,
@@ -444,7 +476,7 @@ class QBT(TorrentClient):
             logging.warning(f'{label}: add returned an error, checking qBittorrent: {exc}')
         return self._wait_for_hash(torrent_hash, data, HashPresence.PRESENT)
 
-    def _restore_run_state(self, torrent_hash, state, label):
+    def _restore_run_state(self, torrent_hash: str, state: str | None, label: str) -> bool:
         if (state or '').lower().startswith(('paused', 'stopped')):
             return True
         try:
@@ -456,7 +488,10 @@ class QBT(TorrentClient):
             return False
         return True
 
-    def _wait_for_hash(self, torrent_hash, data, expected: HashPresence, attempts=None) -> HashPresence:
+    def _wait_for_hash(
+        self, torrent_hash: str, data: Mapping[str, Any], expected: HashPresence,
+        attempts: int | None = None,
+    ) -> HashPresence:
         """Wait for the expected state and return the last observation."""
         if attempts is None:
             attempts = network_value(data, 'attempts')
@@ -477,7 +512,7 @@ class QBT(TorrentClient):
         return presence
 
     @staticmethod
-    def _remove_backup(backup_path):
+    def _remove_backup(backup_path: str) -> None:
         try:
             os.unlink(backup_path)
         except OSError as exc:
@@ -538,7 +573,7 @@ class TM(TorrentClient):
         self.client = self.generate_client()
         self.hash_key = 'hashString'
 
-    def generate_client(self):
+    def generate_client(self) -> TM_Client:
         client = TM_Client(
             protocol=self.auth['protocol'],
             host=self.auth['host'],
@@ -548,12 +583,12 @@ class TM(TorrentClient):
         )
         return client
 
-    def get_torrent_by_hash(self, torrent_hash):
+    def get_torrent_by_hash(self, torrent_hash: str) -> TM_Torrent:
         torrent = self.client.get_torrent(torrent_id=torrent_hash)
         return torrent
 
     @staticmethod
-    def normalized(torrent_tm):
+    def normalized(torrent_tm: TM_Torrent) -> dict[str, Any]:
         """Transmission fields plus the keys the rest of the code reads."""
         torrent = torrent_tm.fields
         torrent['hash'] = torrent['hashString']
@@ -590,7 +625,7 @@ class TM(TorrentClient):
             return torrent
         return self.normalized(fresh)
 
-    def remove_torrent(self, torrent_info):
+    def remove_torrent(self, torrent_info: TorrentDictionary | str) -> None:
         torrent_hash = ''
         if isinstance(torrent_info, TorrentDictionary):
             torrent_hash = torrent_info['hash']
@@ -598,7 +633,8 @@ class TM(TorrentClient):
             torrent_hash = torrent_info
         self.client.remove_torrent(delete_data=False, ids=torrent_hash)
 
-    def add_torrent(self, torrent, data) -> TransmissionAddResult:
+    def add_torrent(self, torrent: bytes, data: Mapping[str, Any]) -> TransmissionAddResult:
+        """Add metainfo at the requested path and report the outcome for its labels."""
         labels = list(data['tags'] or [])
         try:
             self.client.add_torrent(
