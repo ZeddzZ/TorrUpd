@@ -78,130 +78,140 @@ def run_through_tracker(config, sessions, tracker, trackers):
         # its display_id) exists: for TeamHD topic_id is the whole RSS entry,
         # whose download_url carries the passkey.
         topic_display = topic_id['topic_id'] if isinstance(topic_id, dict) else topic_id
-        current_torrent = config.client.get_torrent_by_topic(tracker, topic_id)
-        if current_torrent is None:
-            logging.warning(
-                f'[{tracker}] topic {topic_display}: no matching torrent found in client, skipped'
-            )
-            continue
-        # Checked here rather than inside get_torrent_by_topic() so that the
-        # log says why the torrent was left alone, and so that it works for
-        # source = file too, where IDs never pass through all_topics().
-        if config.client.skipped(current_torrent):
-            logging.info(
-                f'[{tracker}] topic {topic_display}: tagged '
-                f'"{", ".join(sorted(config.client.skip_tags))}", left as is'
-            )
-            continue
-        fresh_tracker = trackers[tracker]['incarnation'](
-            auth=config.auth[tracker],
-            topic_id=topic_id,
-            session=sessions[tracker]
-        )
-        # Reuse the login session across topics: creating the tracker may have
-        # logged in (e.g. Kinozal reads topic pages authenticated), and logging
-        # in once per topic would hammer the tracker's login form.
-        if not sessions[tracker] and fresh_tracker.session:
-            sessions[tracker] = fresh_tracker.session
-        if not fresh_tracker.fingerprint:
-            if getattr(fresh_tracker, 'cf_blocked', False):
-                # The page never actually loaded, so nothing can be said about
-                # the topic itself — commonly the first FlareSolverr solve of
-                # the run, which has to start a browser and can outlast the
-                # timeout. Later topics usually go through on the warm solver.
+        stage = 'reading client entry'
+        try:
+            current_torrent = config.client.get_torrent_by_topic(tracker, topic_id)
+            if current_torrent is None:
                 logging.warning(
-                    f'[{tracker}] topic {fresh_tracker.display_id}: still behind a Cloudflare '
-                    f'challenge after a cookie refresh attempt, skipped — the topic itself '
-                    f'was not checked'
+                    f'[{tracker}] topic {topic_display}: no matching torrent found in client, skipped'
                 )
-            else:
-                logging.warning(
-                    f'[{tracker}] topic {fresh_tracker.display_id}: no fingerprint on tracker '
-                    f'(topic removed/closed, or login/layout issue), skipped'
-                )
-            continue
-        fingerprint_key = trackers[tracker]['fingerprint']
-        # A missing value is not a difference: without it there is nothing to
-        # compare against, and updating anyway would replace a torrent that
-        # may well be up to date. Happens when the client does not report the
-        # field at all (e.g. Transmission asked for a narrowed set of fields).
-        current_value = current_torrent.get(fingerprint_key)
-        if current_value is None or current_value == '':
-            logging.warning(
-                f'[{tracker}] topic {fresh_tracker.display_id}: client reported no '
-                f'"{fingerprint_key}" for "{current_torrent["name"]}", nothing to compare '
-                f'against, skipped'
-            )
-            continue
-        current_fingerprint = str(current_value).lower()
-        if current_fingerprint == fresh_tracker.fingerprint.lower():
-            logging.info(f'[{tracker}] topic {fresh_tracker.display_id}: up to date')
-            continue
-        logging.info(
-            f'[{tracker}] topic {fresh_tracker.display_id}: change detected '
-            f'({fingerprint_key} differs), updating "{current_torrent["name"]}"'
-        )
-        new_torrent_name, new_torrent = get_torrent(
-            fresh_tracker, tracker, fresh_tracker.display_id, config.auth[tracker].get('attempts')
-        )
-        if new_torrent_name and new_torrent:
-            if config.dry_run:
+                continue
+            # Checked here rather than inside get_torrent_by_topic() so that the
+            # log says why the torrent was left alone, and so that it works for
+            # source = file too, where IDs never pass through all_topics().
+            if config.client.skipped(current_torrent):
                 logging.info(
-                    f'[{tracker}] topic {fresh_tracker.display_id}: DRY RUN — would remove '
-                    f'"{current_torrent["name"]}" (hash {current_torrent["hash"]}) and add new '
-                    f'torrent "{new_torrent_name}" at {current_torrent["save_path"]}; '
-                    f'no changes made in the torrent client'
+                    f'[{tracker}] topic {topic_display}: tagged '
+                    f'"{", ".join(sorted(config.client.skip_tags))}", left as is'
+                )
+                continue
+            stage = 'reading tracker topic'
+            fresh_tracker = trackers[tracker]['incarnation'](
+                auth=config.auth[tracker],
+                topic_id=topic_id,
+                session=sessions[tracker]
+            )
+            # Reuse the login session across topics: creating the tracker may have
+            # logged in (e.g. Kinozal reads topic pages authenticated), and logging
+            # in once per topic would hammer the tracker's login form.
+            if not sessions[tracker] and fresh_tracker.session:
+                sessions[tracker] = fresh_tracker.session
+            if not fresh_tracker.fingerprint:
+                if getattr(fresh_tracker, 'cf_blocked', False):
+                    # The page never actually loaded, so nothing can be said about
+                    # the topic itself — commonly the first FlareSolverr solve of
+                    # the run, which has to start a browser and can outlast the
+                    # timeout. Later topics usually go through on the warm solver.
+                    logging.warning(
+                        f'[{tracker}] topic {fresh_tracker.display_id}: still behind a Cloudflare '
+                        f'challenge after a cookie refresh attempt, skipped — the topic itself '
+                        f'was not checked'
+                    )
+                else:
+                    logging.warning(
+                        f'[{tracker}] topic {fresh_tracker.display_id}: no fingerprint on tracker '
+                        f'(topic removed/closed, or login/layout issue), skipped'
+                    )
+                continue
+            fingerprint_key = trackers[tracker]['fingerprint']
+            # A missing value is not a difference: without it there is nothing to
+            # compare against, and updating anyway would replace a torrent that
+            # may well be up to date. Happens when the client does not report the
+            # field at all (e.g. Transmission asked for a narrowed set of fields).
+            current_value = current_torrent.get(fingerprint_key)
+            if current_value is None or current_value == '':
+                logging.warning(
+                    f'[{tracker}] topic {fresh_tracker.display_id}: client reported no '
+                    f'"{fingerprint_key}" for "{current_torrent["name"]}", nothing to compare '
+                    f'against, skipped'
+                )
+                continue
+            current_fingerprint = str(current_value).lower()
+            if current_fingerprint == fresh_tracker.fingerprint.lower():
+                logging.info(f'[{tracker}] topic {fresh_tracker.display_id}: up to date')
+                continue
+            logging.info(
+                f'[{tracker}] topic {fresh_tracker.display_id}: change detected '
+                f'({fingerprint_key} differs), updating "{current_torrent["name"]}"'
+            )
+            stage = 'downloading torrent'
+            new_torrent_name, new_torrent = get_torrent(
+                fresh_tracker, tracker, fresh_tracker.display_id, config.auth[tracker].get('attempts')
+            )
+            if new_torrent_name and new_torrent:
+                if config.dry_run:
+                    logging.info(
+                        f'[{tracker}] topic {fresh_tracker.display_id}: DRY RUN — would remove '
+                        f'"{current_torrent["name"]}" (hash {current_torrent["hash"]}) and add new '
+                        f'torrent "{new_torrent_name}" at {current_torrent["save_path"]}; '
+                        f'no changes made in the torrent client'
+                    )
+                    if new_torrent_name != current_torrent['name']:
+                        logging.warning(
+                            f'[{tracker}] topic {fresh_tracker.display_id}: DRY RUN — torrent name would change '
+                            f'"{current_torrent["name"]}" -> "{new_torrent_name}"'
+                        )
+                    continue
+                # The client is read once per run, so state/path/tags come from a
+                # snapshot taken before the trackers were walked. Only torrents
+                # that are actually being updated are re-read, one request each.
+                stage = 'refreshing client metadata'
+                current_torrent = config.client.refresh_torrent(current_torrent)
+                data = {
+                    'category': current_torrent['category'],
+                    'tags': current_torrent['tags'],
+                    'path': current_torrent['save_path'],
+                    'state': current_torrent['state'],
+                    'tracker': tracker,
+                    'topic_id': topic_id,  # raw internal id — must match what topic_url is built from
+                    'display_id': fresh_tracker.display_id,  # log-safe id (see TeamHD)
+                }
+                stage = 'replacing torrent'
+                if isinstance(config.client, QBT):
+                    data.update(
+                        backup_dir=config.work_dir, auto_tmm=current_torrent.get('auto_tmm', False),
+                        **config.network,
+                    )
+                    result = config.client.replace_torrent(new_torrent, current_torrent, data)
+                    if result is not ReplacementResult.UPDATED:
+                        continue
+                else:
+                    config.client.remove_torrent(current_torrent['hash'])
+                    logging.info(
+                        f'[{tracker}] topic {fresh_tracker.display_id}: removed old torrent from client, '
+                        f'adding new one at {current_torrent["save_path"]}'
+                    )
+                    result = config.client.add_torrent(torrent=new_torrent, data=data)
+                    if result not in (TransmissionAddResult.ADDED, TransmissionAddResult.ADDED_WITHOUT_LABELS):
+                        continue
+
+                stage = 'recording successful update'
+                details = f'topic {fresh_tracker.display_id}'
+                if data['category']:
+                    details += f', category {data["category"]}'
+                message = f'[{tracker}] {new_torrent_name} updated ({details})'
+                UPDATE_HISTORY.info('%s', ' '.join(message.replace('\t', ' ').splitlines()))
+                logging.info(
+                    f'[{tracker}] topic {fresh_tracker.display_id}: updated successfully — "{new_torrent_name}"'
                 )
                 if new_torrent_name != current_torrent['name']:
                     logging.warning(
-                        f'[{tracker}] topic {fresh_tracker.display_id}: DRY RUN — torrent name would change '
-                        f'"{current_torrent["name"]}" -> "{new_torrent_name}"'
+                        f'[{tracker}] topic {fresh_tracker.display_id}: torrent name changed '
+                        f'"{current_torrent["name"]}" -> "{new_torrent_name}". Duplicate files may appear.'
                     )
-                continue
-            # The client is read once per run, so state/path/tags come from a
-            # snapshot taken before the trackers were walked. Only torrents
-            # that are actually being updated are re-read, one request each.
-            current_torrent = config.client.refresh_torrent(current_torrent)
-            data = {
-                'category': current_torrent['category'],
-                'tags': current_torrent['tags'],
-                'path': current_torrent['save_path'],
-                'state': current_torrent['state'],
-                'tracker': tracker,
-                'topic_id': topic_id,  # raw internal id — must match what topic_url is built from
-                'display_id': fresh_tracker.display_id,  # log-safe id (see TeamHD)
-            }
-            if isinstance(config.client, QBT):
-                data.update(
-                    backup_dir=config.work_dir, auto_tmm=current_torrent.get('auto_tmm', False),
-                    **config.network,
-                )
-                result = config.client.replace_torrent(new_torrent, current_torrent, data)
-                if result is not ReplacementResult.UPDATED:
-                    continue
-            else:
-                config.client.remove_torrent(current_torrent['hash'])
-                logging.info(
-                    f'[{tracker}] topic {fresh_tracker.display_id}: removed old torrent from client, '
-                    f'adding new one at {current_torrent["save_path"]}'
-                )
-                result = config.client.add_torrent(torrent=new_torrent, data=data)
-                if result not in (TransmissionAddResult.ADDED, TransmissionAddResult.ADDED_WITHOUT_LABELS):
-                    continue
-
-            details = f'topic {fresh_tracker.display_id}'
-            if data['category']:
-                details += f', category {data["category"]}'
-            message = f'[{tracker}] {new_torrent_name} updated ({details})'
-            UPDATE_HISTORY.info('%s', ' '.join(message.replace('\t', ' ').splitlines()))
-            logging.info(
-                f'[{tracker}] topic {fresh_tracker.display_id}: updated successfully — "{new_torrent_name}"'
-            )
-            if new_torrent_name != current_torrent['name']:
-                logging.warning(
-                    f'[{tracker}] topic {fresh_tracker.display_id}: torrent name changed '
-                    f'"{current_torrent["name"]}" -> "{new_torrent_name}". Duplicate files may appear.'
-                )
+        except Exception as exc:
+            logging.error('[%s] topic %s: failed while %s (%s), continuing',
+                          tracker, topic_display, stage, type(exc).__name__)
 
 
 def prepare_tracker_access(tracker, definition, auth, config):
@@ -226,10 +236,14 @@ def prepare_tracker_access(tracker, definition, auth, config):
 
 def main():
     # Conf() already reaches out to the torrent client during initialization.
-    log_path = Path(log_file_path())
-    setup_logging(log_path)
-    logging.info('TorrUpd run started')
-    config = Conf()
+    try:
+        log_path = Path(log_file_path())
+        setup_logging(log_path)
+        logging.info('TorrUpd run started')
+        config = Conf()
+    except Exception as exc:
+        logging.error('Could not initialize shared configuration or torrent client (%s)', type(exc).__name__)
+        raise SystemExit(1) from None
     redactor = config.log_filter()
     handlers = tuple(logging.getLogger().handlers)
     for handler in handlers:
@@ -257,23 +271,34 @@ def run(config):
                 for key, definition in config.registry.items()}
 
     # Prepare feed data before the reachability checks, as in the original run.
+    failed_preparation = set()
     for key, ids in config.tracker_ids.items():
-        prepare = config.registry[key].prepare_topics
-        if ids and prepare:
-            logging.info(f'[{key}] preparing tracker data for {len(ids)} topic(s)')
-            config.tracker_ids[key] = prepare(config.auth[key], ids)
+        try:
+            prepare = config.registry[key].prepare_topics
+            if ids and prepare:
+                logging.info(f'[{key}] preparing tracker data for {len(ids)} topic(s)')
+                config.tracker_ids[key] = prepare(config.auth[key], ids)
+        except Exception as exc:
+            failed_preparation.add(key)
+            logging.error('[%s] failed while preparing topics (%s), tracker skipped', key, type(exc).__name__)
 
     for key, ids in config.tracker_ids.items():
+        if key in failed_preparation:
+            continue
         if not ids:
             logging.info(f'[{key}] no topics configured, skipped')
             continue
-        if not prepare_tracker_access(key, config.registry[key], config.auth[key], config):
-            logging.error(f'[{key}] unreachable, skipped')
-            continue
-        checkable = sum(1 for topic_id in ids if not isinstance(topic_id, dict) or topic_id.get('topic_id'))
-        logging.info(f'[{key}] reachable, checking {checkable} topic(s)')
-        run_through_tracker(config, sessions, key, trackers)
-
+        stage = 'checking tracker access'
+        try:
+            if not prepare_tracker_access(key, config.registry[key], config.auth[key], config):
+                logging.error(f'[{key}] unreachable, skipped')
+                continue
+            stage = 'processing topics'
+            checkable = sum(1 for topic_id in ids if not isinstance(topic_id, dict) or topic_id.get('topic_id'))
+            logging.info(f'[{key}] reachable, checking {checkable} topic(s)')
+            run_through_tracker(config, sessions, key, trackers)
+        except Exception as exc:
+            logging.error('[%s] failed while %s (%s), tracker skipped', key, stage, type(exc).__name__)
 
 if __name__ == '__main__':
     main()

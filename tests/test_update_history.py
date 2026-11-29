@@ -124,8 +124,8 @@ class UpdateHistoryContracts(unittest.TestCase):
 
     def test_history_handler_is_removed_when_run_raises(self):
         before = logging.getLogger('torrupd.updates').handlers[:]
-        self.client.get_torrent_by_topic.side_effect = RuntimeError('injected client error')
-        with self.assertRaisesRegex(RuntimeError, 'injected client error'):
+        failure = patch.object(updater, 'run', side_effect=RuntimeError('injected client error'))
+        with failure, self.assertRaisesRegex(RuntimeError, 'injected client error'):
             self.run_main()
         self.assertEqual(logging.getLogger('torrupd.updates').handlers, before)
         self.assertEqual(self.lines(), [])

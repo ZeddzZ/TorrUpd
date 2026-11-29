@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 import importlib
+import logging
 import pkgutil
 from typing import Callable, Optional, Tuple, Type
 
@@ -34,18 +35,25 @@ class TrackerDefinition:
     requires_local_url: bool = False
 
 
-def discover_trackers():
+def discover_trackers(*, skip_failed_imports=False):
     """Import adapter modules, validate their definitions, and sort by order.
 
     Importing an adapter must only load code and adjacent config; discovery
     deliberately does not make HTTP requests or initialize tracker sessions.
+    Applications can skip a failed import. Conflicting definitions still fail validation.
     """
     found = {}
     sections = set()
     for item in pkgutil.iter_modules(adapters.__path__):
         if item.name.startswith('_'):
             continue
-        module = importlib.import_module(f'{adapters.__name__}.{item.name}')
+        try:
+            module = importlib.import_module(f'{adapters.__name__}.{item.name}')
+        except Exception as exc:
+            if not skip_failed_imports:
+                raise
+            logging.error('[%s] could not import adapter (%s), tracker skipped', item.name, type(exc).__name__)
+            continue
         definition = getattr(module, 'TRACKER', None)
         if definition is None:
             continue

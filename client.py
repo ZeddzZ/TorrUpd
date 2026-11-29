@@ -79,9 +79,16 @@ def parse_topic(comment, pattern=TOPIC_PATTERN, registry=None):
         definitions = discover_trackers() if registry is None else registry
         for key, definition in definitions.items():
             if definition.topic_parser:
-                topic_id = definition.topic_parser(comment)
-                if topic_id:
+                try:
+                    topic_id = definition.topic_parser(comment)
+                except Exception as exc:
+                    logging.error('[%s] topic parser failed (%s), comment ignored by this parser',
+                                  key, type(exc).__name__)
+                    continue
+                if topic_id and isinstance(topic_id, str):
                     return key, topic_id
+                if topic_id is not None and not isinstance(topic_id, str):
+                    logging.error('[%s] topic parser returned an invalid ID type, comment ignored by this parser', key)
     match = re.match(pattern, comment)
     if not match:
         return None
@@ -185,18 +192,21 @@ class TorrentClient:
         index = {}
         skipped = 0
         registry = self.tracker_definitions()
-        for torrent in self.iter_torrents():
-            # Filtering before reading the comment also saves an API call per
-            # skipped torrent whenever the comment lives in a separate request.
-            if self.skipped(torrent):
-                skipped += 1
-                continue
-            comment = self.torrent_comment(torrent)
-            entries.append((torrent, comment.replace('-', '')))
-            topic = parse_topic(comment, registry=registry)
-            if topic is not None:
-                # First torrent wins, as with the old linear search.
-                index.setdefault(topic, torrent)
+        for position, torrent in enumerate(self.iter_torrents(), start=1):
+            try:
+                # Filter protected torrents before fetching comments.
+                if self.skipped(torrent):
+                    skipped += 1
+                    continue
+                comment = self.torrent_comment(torrent)
+                topic = parse_topic(comment, registry=registry)
+                entries.append((torrent, comment.replace('-', '')))
+                if topic is not None:
+                    # First torrent wins, as with the old linear search.
+                    index.setdefault(topic, torrent)
+            except Exception as exc:
+                logging.error('[client] could not read torrent entry #%s (%s), skipped',
+                              position, type(exc).__name__)
         self.log_skipped(skipped)
         self.entries = entries
         self.index = index
@@ -235,15 +245,19 @@ class TorrentClient:
             return None
         definition = self.tracker_definitions().get(tracker)
         parser = definition.topic_parser if definition else None
-        for torrent in self.iter_torrents():
-            comment = self.torrent_comment(torrent)
-            if parser:
-                if parser(comment) == key:
-                    return torrent
-            else:
-                legacy_comment = comment.replace('-', '')
-                if tracker in legacy_comment and key in legacy_comment:
-                    return torrent
+        for position, torrent in enumerate(self.iter_torrents(), start=1):
+            try:
+                comment = self.torrent_comment(torrent)
+                if parser:
+                    if parser(comment) == key:
+                        return torrent
+                else:
+                    legacy_comment = comment.replace('-', '')
+                    if tracker in legacy_comment and key in legacy_comment:
+                        return torrent
+            except Exception as exc:
+                logging.error('[%s] could not inspect torrent entry #%s (%s), skipped',
+                              tracker, position, type(exc).__name__)
         return None
 
     def all_topics(self):
@@ -556,8 +570,14 @@ class TM(TorrentClient):
     def iter_torrents(self):
         # get_torrents() already carries the comment in the fields, so the
         # whole list costs exactly one request.
-        for torrent_tm in self.client.get_torrents():
-            yield self.normalized(torrent_tm)
+        for position, torrent_tm in enumerate(self.client.get_torrents(), start=1):
+            try:
+                torrent = self.normalized(torrent_tm)
+            except Exception as exc:
+                logging.error('[transmission] could not normalize torrent entry #%s (%s), skipped',
+                              position, type(exc).__name__)
+                continue
+            yield torrent
 
     def refresh_torrent(self, torrent):
         torrent_hash = torrent.get('hash')

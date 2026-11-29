@@ -122,10 +122,16 @@ class Conf:
         self.secrets_file = path.join(self.work_dir, 'secrets.conf')
         self.update_file = path.join(self.work_dir, 'update.list')
         self.log_file = path.join(self.work_dir, 'torrent_updater.log')
-        self.registry = discover_trackers()
+        self.registry = dict(discover_trackers(skip_failed_imports=True))
         self.defaults = shared_defaults()
-        self.adapter_defaults = {key: adapter_defaults(definition)
-                                 for key, definition in self.registry.items()}
+        self.adapter_defaults = {}
+        for key, definition in tuple(self.registry.items()):
+            try:
+                self.adapter_defaults[key] = adapter_defaults(definition)
+            except (OSError, ValueError) as exc:
+                logging.error('[%s] could not load adapter settings (%s), tracker skipped',
+                              key, type(exc).__name__)
+                del self.registry[key]
         self.exist()
         self.config = read_conf(self.config_file)
         self.secrets = read_conf(self.secrets_file)
@@ -134,15 +140,24 @@ class Conf:
         self.skip_tags = parse_skip_tags(self.read_config('Settings', 'skip_tags'))
         self.network = typed_values('Network', self.options('Network'), NETWORK_FIELDS)
         solver = self.options('FlareSolverr')
-        solver_options = typed_values('FlareSolverr', solver, SOLVER_FIELDS)
+        try:
+            solver_options = typed_values('FlareSolverr', solver, SOLVER_FIELDS)
+        except ValueError as exc:
+            logging.error('%s, FlareSolverr disabled for this run', exc)
+            solver = solver_options = {}
         self.auth = {}
-        for key, definition in self.registry.items():
+        for key, definition in tuple(self.registry.items()):
             values = self.options(definition.section, self.adapter_defaults[key])
+            try:
+                overrides = typed_values(definition.section, values, NETWORK_FIELDS)
+            except ValueError as exc:
+                logging.error('[%s] %s, tracker skipped', key, exc)
+                del self.registry[key]
+                continue
             public = {field: values.get(field, '') for field in definition.settings}
             if definition.requires_local_url and 'url' in public:
                 # A missing tracker URL in an existing file still leaves that tracker unconfigured.
                 public['url'] = self.read_config(definition.section, 'url')
-            overrides = typed_values(definition.section, values, NETWORK_FIELDS)
             tracker_auth = {**public, **self.network, **overrides}
             tracker_auth.update(self.secret_values(key, definition.section, definition.secrets))
             if definition.access == 'login':
@@ -158,6 +173,10 @@ class Conf:
         if isinstance(self.client, TorrentClient):
             self.client.registry = self.registry
         self.tracker_ids = self.get_ids()
+        if (self.source == 'file' and any(self.tracker_ids.values())
+                and isinstance(self.client, TorrentClient)):
+            # A bulk client failure is shared by every file-listed topic.
+            self.client.snapshot()
 
     def options(self, section, defaults=None):
         values = dict(defaults if defaults is not None else self.defaults[section])
