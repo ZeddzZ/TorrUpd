@@ -7,6 +7,8 @@ url = https://nnmclub.to
 
 [TeamHD]
 url = https://teamhd.org
+# Optional RSS timeout in seconds. Blank keeps the library default.
+rss_timeout =
 
 [Kinozal]
 url = https://kinozal.tv
@@ -19,11 +21,17 @@ url = https://rutor.info
 
 [qBittorrent]
 host = https://qBtHostURL:port
+preflight_attempts = 1
+post_add_attempts = 5
+post_add_retry_delay = 2
+# Optional Web API timeout in seconds. Blank keeps the library default.
+rpc_timeout =
 
 [Transmission]
 protocol = http
 host = TMHostURL
 port = TMport
+rpc_timeout = 30
 
 [Settings]
 client = qBittorrent

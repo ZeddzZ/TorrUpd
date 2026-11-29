@@ -85,3 +85,32 @@ def network_value(auth, key):
     if value is None:
         raise ValueError(f'invalid packaged network default: {key}')
     return value
+
+
+def _parse_numeric(raw, key, cast, allow_zero=False):
+    try:
+        value = cast(raw)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f'invalid configured value: {key}') from None
+    if cast is float and not math.isfinite(value):
+        raise ValueError(f'invalid configured value: {key}')
+    if value < 0 or (value == 0 and not allow_zero):
+        raise ValueError(f'invalid configured value: {key}')
+    return value
+
+
+def configured_value(auth, section, key, cast, allow_zero=False, optional=False):
+    """Return a validated configured value, using its packaged default if absent."""
+    raw = auth.get(key)
+    if raw in (None, ''):
+        raw = shared_defaults().get(section, key, fallback='')
+    if raw in (None, '') and optional:
+        return None
+    return _parse_numeric(raw, key, cast, allow_zero)
+
+
+def optional_timeout(raw):
+    """Parse an optional positive timeout, or return None when it is unset."""
+    if raw is None or not str(raw).strip():
+        return None
+    return _parse_numeric(raw, 'timeout', float)

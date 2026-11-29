@@ -292,5 +292,72 @@ class PrivateConfigurationContracts(ConfigFixture, unittest.TestCase):
         self.assertEqual(self.settings.read_bytes(), original)
 
 
+    def test_client_timing_settings_use_packaged_defaults_for_legacy_files(self):
+        self.create_settings()
+        self.update.write_text('', encoding='utf-8')
+        with patch.object(config, 'QBT', return_value=Mock(all_topics=Mock(return_value={}))):
+            conf = config.Conf()
+        self.assertEqual(conf.auth['qbittorrent']['preflight_attempts'], 1)
+        self.assertEqual(conf.auth['qbittorrent']['post_add_attempts'], 5)
+        self.assertEqual(conf.auth['qbittorrent']['post_add_retry_delay'], 2)
+        self.assertFalse(conf.auth['qbittorrent'].get('rpc_timeout'))
+        self.assertEqual(conf.auth['transmission']['rpc_timeout'], 30)
+
+    def test_client_timing_overrides_reach_the_selected_client_as_numbers(self):
+        self.create_settings()
+        current = ConfigParser(interpolation=None)
+        current.read(self.settings)
+        current['qBittorrent'].update(preflight_attempts='3', post_add_attempts='7',
+                                     post_add_retry_delay='0', rpc_timeout='6.5')
+        with self.settings.open('w', encoding='utf-8') as stream:
+            current.write(stream)
+        self.update.write_text('', encoding='utf-8')
+        with patch.object(config, 'QBT', return_value=Mock(all_topics=Mock(return_value={}))) as factory:
+            config.Conf()
+        settings = factory.call_args.args[0]
+        self.assertEqual((settings['preflight_attempts'], settings['post_add_attempts'],
+                          settings['post_add_retry_delay'], settings['rpc_timeout']),
+                         (3, 7, 0.0, 6.5))
+
+    def test_invalid_client_timing_values_are_rejected_without_echoing_credentials(self):
+        invalid = (
+            ('qBittorrent', 'preflight_attempts', '0'),
+            ('qBittorrent', 'post_add_attempts', '1.5'),
+            ('qBittorrent', 'post_add_retry_delay', '-1'),
+            ('qBittorrent', 'post_add_retry_delay', 'nan'),
+            ('qBittorrent', 'rpc_timeout', '0'),
+            ('qBittorrent', 'rpc_timeout', 'inf'),
+            ('Transmission', 'rpc_timeout', '-2'),
+        )
+        for section, field, value in invalid:
+            with self.subTest(section=section, field=field, value=value):
+                self.create_settings(torrent_client=section)
+                current = ConfigParser(interpolation=None)
+                current.read(self.settings)
+                current[section][field] = value
+                with self.settings.open('w', encoding='utf-8') as stream:
+                    current.write(stream)
+                self.update.write_text('', encoding='utf-8')
+                with patch.object(config, 'QBT', return_value=Mock(all_topics=Mock(return_value={}))), \
+                        patch.object(config, 'TM', return_value=Mock(all_topics=Mock(return_value={}))):
+                    with self.assertRaises(ValueError) as caught:
+                        config.Conf()
+                self.assertIn(field, str(caught.exception))
+                self.assertNotIn('sample-password', str(caught.exception))
+
+
+    def test_invalid_unused_client_settings_do_not_stop_the_selected_client(self):
+        self.create_settings()
+        current = ConfigParser(interpolation=None)
+        current.read(self.settings)
+        current['Transmission']['rpc_timeout'] = 'invalid'
+        with self.settings.open('w', encoding='utf-8') as stream:
+            current.write(stream)
+        self.update.write_text('', encoding='utf-8')
+        with patch.object(config, 'QBT', return_value=Mock(all_topics=Mock(return_value={}))) as factory:
+            config.Conf()
+        factory.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -293,6 +293,27 @@ class QBTReplacementTests(unittest.TestCase):
         self.assertEqual(self.api.torrents_info.call_count, 2)
         self.wait.assert_called_once_with(0.25)
 
+
+    def test_preflight_attempts_can_confirm_a_transient_lookup_before_replacement(self):
+        with patch.object(client, 'QBT_Client', return_value=self.api):
+            self.client = client.QBT({'host': 'http://qbittorrent.invalid',
+                                      'username': '', 'password': '', 'preflight_attempts': 2})
+        self.data.update(attempts=2, retry_delay=0.125)
+        original_info = self.info
+        first_new_lookup = True
+
+        def observed(*args, **kwargs):
+            nonlocal first_new_lookup
+            if kwargs.get('torrent_hashes') == self.new_hash and first_new_lookup:
+                first_new_lookup = False
+                raise RuntimeError('transient preflight connection error')
+            return original_info(*args, **kwargs)
+
+        self.api.torrents_info.side_effect = observed
+        self.assertIs(self.replace(), ReplacementResult.UPDATED)
+        self.assertIn(self.new_hash, self.present)
+        self.wait.assert_called_once_with(0.125)
+
     def run_updates(self, dry_run=False, refreshed=None):
         config = SimpleNamespace(client=self.client, tracker_ids={'rutracker': ['123']},
                                  auth={'rutracker': {'url': 'https://rutracker.invalid'}},

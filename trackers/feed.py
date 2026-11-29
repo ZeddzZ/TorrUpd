@@ -2,9 +2,24 @@
 
 import re
 import logging
+import urllib.request
 from feedparser import parse as feed_parse
 
-def rss_parser(rss_url, ids):
+
+class _RequestTimeoutHandler(urllib.request.BaseHandler):
+    """Apply an optional timeout to each urllib feed request."""
+
+    def __init__(self, timeout):
+        self.timeout = timeout
+
+    def http_request(self, request):
+        request.timeout = self.timeout
+        return request
+
+    https_request = http_request
+
+
+def rss_parser(rss_url, ids, timeout=None):
     null_entry_data = {
         'topic_id': '',
         'size': '',
@@ -14,7 +29,10 @@ def rss_parser(rss_url, ids):
     result_entries = {guid: null_entry_data for guid in ids}
     guid_pattern = r'\/(\d*)$'
     try:
-        feed = feed_parse(rss_url)
+        if timeout is None:
+            feed = feed_parse(rss_url)
+        else:
+            feed = feed_parse(rss_url, handlers=[_RequestTimeoutHandler(timeout)])
     except Exception as exc:
         logging.error(f'[teamhd] RSS fetch/parse failed ({type(exc).__name__})')
         return list(result_entries.values())

@@ -16,7 +16,7 @@ from bencoder import bencode, bdecode, BTFailure
 from qbittorrentapi.torrents import TorrentDictionary
 
 from trackers.registry import TrackerDefinition, discover_trackers
-from trackers.settings import network_value
+from trackers.settings import configured_value, network_value
 
 
 TOPIC_PATTERN = r'^https?://([A-z-]*)\..*[d=](\d*)$'
@@ -306,11 +306,16 @@ class QBT(TorrentClient):
         self.comment_in_info = None
 
     def generate_client(self) -> QBT_Client:
+        rpc_timeout = configured_value(
+            self.auth, 'qBittorrent', 'rpc_timeout', float, optional=True
+        )
+        rpc_options = {'REQUESTS_ARGS': {'timeout': rpc_timeout}} if rpc_timeout is not None else {}
         client = QBT_Client(
             host=self.auth['host'],
             username=self.auth['username'],
             password=self.auth['password'],
             VERIFY_WEBUI_CERTIFICATE=False,
+            **rpc_options,
         )
         return client
 
@@ -404,7 +409,12 @@ class QBT(TorrentClient):
         if not old_hash or not new_hash or old_hash == new_hash:
             logging.warning(f'{label}: replacement requires two distinct, valid infohashes')
             return ReplacementResult.SKIPPED
-        if self._wait_for_hash(new_hash, data, HashPresence.ABSENT, attempts=1) is not HashPresence.ABSENT:
+        preflight_attempts = configured_value(
+            self.auth, 'qBittorrent', 'preflight_attempts', int
+        )
+        if self._wait_for_hash(
+            new_hash, data, HashPresence.ABSENT, attempts=preflight_attempts
+        ) is not HashPresence.ABSENT:
             logging.warning(f'{label}: replacement hash is already present or could not be checked')
             return ReplacementResult.SKIPPED
 
@@ -519,7 +529,7 @@ class QBT(TorrentClient):
             logging.warning(f'[client] could not remove rollback backup {backup_path}: {exc}')
 
 
-    def find_added_torrent(self, torrent, data, attempts=5, delay=2):
+    def find_added_torrent(self, torrent, data, attempts=None, delay=None):
         """
         Locate the torrent that was just handed to qBittorrent.
 
@@ -537,6 +547,14 @@ class QBT(TorrentClient):
         and it goes to the client directly, since the run's snapshot still
         holds the torrent that was just replaced.
         """
+        if attempts is None:
+            attempts = configured_value(
+                self.auth, 'qBittorrent', 'post_add_attempts', int
+            )
+        if delay is None:
+            delay = configured_value(
+                self.auth, 'qBittorrent', 'post_add_retry_delay', float, allow_zero=True
+            )
         torrent_hash = torrent_infohash(torrent)
         for attempt in range(attempts):
             if torrent_hash:
@@ -580,6 +598,7 @@ class TM(TorrentClient):
             port=self.auth['port'],
             username=self.auth['username'],
             password=self.auth['password'],
+            timeout=configured_value(self.auth, 'Transmission', 'rpc_timeout', float),
         )
         return client
 

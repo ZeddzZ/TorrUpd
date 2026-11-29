@@ -20,6 +20,15 @@ CLIENT_SECTIONS = {
     'transmission': ('Transmission', ('protocol', 'host', 'port')),
 }
 CLIENT_SECRETS = ('username', 'password')
+CLIENT_TIMING_FIELDS = {
+    'qbittorrent': {
+        'preflight_attempts': (int, False),
+        'post_add_attempts': (int, False),
+        'post_add_retry_delay': (float, True),
+        'rpc_timeout': (float, False),
+    },
+    'transmission': {'rpc_timeout': (float, False)},
+}
 NETWORK_FIELDS = {
     'timeout': (float, False),
     'attempts': (int, False),
@@ -166,7 +175,16 @@ class Conf:
             self.auth[key] = tracker_auth
 
         for key, (section, fields) in CLIENT_SECTIONS.items():
+            values = self.options(section)
             self.auth[key] = {field: self.read_config(section, field) for field in fields}
+            selected = key == self.read_config('Settings', 'client').lower()
+            timing_values = values if selected else dict(self.defaults.items(section))
+            timing_fields = CLIENT_TIMING_FIELDS[key]
+            timing_values = {
+                field: value for field, value in timing_values.items()
+                if field != 'rpc_timeout' or value.strip()
+            }
+            self.auth[key].update(typed_values(section, timing_values, timing_fields))
             self.auth[key].update(self.secret_values(key, section, CLIENT_SECRETS))
 
         self.client = self.generate_client()

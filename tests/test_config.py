@@ -35,7 +35,7 @@ class ConfigContracts(ConfigFixture, unittest.TestCase):
         self.assertEqual(conf.auth['rutracker']['password'], 'sample%password')
         fake_client.assert_called_once_with(
             {'host': 'transmission.invalid', 'protocol': 'http', 'port': '9091',
-             'username': 'sample-user', 'password': 'sample-password'},
+             'username': 'sample-user', 'password': 'sample-password', 'rpc_timeout': 30.0},
             skip_tags={'keep', 'stasis'},
         )
         conf.client.all_topics.assert_not_called()
@@ -54,7 +54,8 @@ class ConfigContracts(ConfigFixture, unittest.TestCase):
         self.assertEqual(conf.auth['booktracker']['url'], '')
         fake_client.assert_called_once_with(
             {'host': 'http://qbittorrent.invalid:8080', 'username': 'sample-user',
-             'password': 'sample-password'}, skip_tags={'keep', 'stasis'},
+             'password': 'sample-password', 'preflight_attempts': 1, 'post_add_attempts': 5,
+             'post_add_retry_delay': 2.0}, skip_tags={'keep', 'stasis'},
         )
 
     def test_first_run_generates_existing_tracker_and_client_sections(self):

@@ -100,7 +100,20 @@ Optional:
 - ``dry_run`` in ``[Settings]`` — see [Dry run](#dry-run).
 - ``skip_tags`` in ``[Settings]`` — see [Keeping a torrent as is](#keeping-a-torrent-as-is).
 - ``url`` in tracker sections — if a tracker URL changes or you want to use a mirror (Kinozal, for one, is routinely reachable on one mirror while another is down for maintenance).
-- ``[Network]`` settings for timeout, attempts and retry delay, and tracker-specific overrides for the parameters the adapter declares.
+- ``[Network]`` settings cover tracker requests and ordinary qBittorrent replacement polling. Trackers can override their request settings in their own sections.
+
+The following optional values belong in ``settings.conf``. Missing keys use the shipped defaults, so existing configurations need no changes.
+
+| Section | Key | Default | Applies to |
+| --- | --- | --- | --- |
+| ``[qBittorrent]`` | ``preflight_attempts`` | ``1`` | Checks that the new hash is absent before replacing the old entry |
+| ``[qBittorrent]`` | ``post_add_attempts`` | ``5`` | Looks up a newly added torrent when restoring force-start in the direct add path |
+| ``[qBittorrent]`` | ``post_add_retry_delay`` | ``2`` | Seconds between those post-add lookups |
+| ``[qBittorrent]`` | ``rpc_timeout`` | blank | Optional timeout in seconds for Web API requests. Blank keeps the library default |
+| ``[Transmission]`` | ``rpc_timeout`` | ``30`` | Timeout in seconds for RPC requests |
+| ``[TeamHD]`` | ``rss_timeout`` | blank | Optional timeout in seconds for fetching the RSS feed. Blank keeps the library default |
+
+Attempt counts must be positive integers. Timeouts must be positive and retry delays can be zero. If preflight needs another check, it waits for the configured ``[Network] retry_delay``.
 
 **2. ``update.list``**
 

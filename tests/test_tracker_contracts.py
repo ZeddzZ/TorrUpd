@@ -204,6 +204,32 @@ class TeamHDContracts(OfflineTrackerTests):
         self.assertNotIn('fixture-secret', '\n'.join(log.output))
 
 
+    def test_rss_timeout_reaches_only_its_urllib_request(self):
+        import socket
+        import urllib.error
+        import urllib.request
+        from trackers.adapters.teamhd import prepare_topics
+
+        original_default = socket.getdefaulttimeout()
+        for timeout in (None, 4.5):
+            with self.subTest(timeout=timeout):
+                settings = auth('https://team.test/')
+                if timeout is not None:
+                    settings['rss_timeout'] = timeout
+                observed = []
+
+                def stop_before_network(handler, connection_class, request, **kwargs):
+                    observed.append(request.timeout)
+                    raise urllib.error.URLError('offline probe')
+
+                with patch.object(urllib.request.HTTPSHandler, 'do_open',
+                                  autospec=True, side_effect=stop_before_network):
+                    prepare_topics(settings, ['123'])
+                self.assertEqual(len(observed), 1)
+                self.assertEqual(observed[0], socket._GLOBAL_DEFAULT_TIMEOUT if timeout is None else timeout)
+                self.assertEqual(socket.getdefaulttimeout(), original_default)
+
+
 class AccessContracts(OfflineTrackerTests):
     def test_provided_session_is_reused_without_login(self):
         session = Mock()

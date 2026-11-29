@@ -6,7 +6,7 @@ from curl_cffi.requests.exceptions import RequestException
 from urllib.parse import urljoin
 from trackers.base import Tracker, extract_base_url
 from trackers.feed import rss_parser
-from trackers.settings import module_defaults, value_for, network_value
+from trackers.settings import module_defaults, optional_timeout, value_for, network_value
 from trackers.registry import TrackerDefinition
 
 default_encoding = module_defaults(__import__(__name__, fromlist=['']), 'TeamHD').get('encoding', 'utf-8')
@@ -16,8 +16,9 @@ def prepare_topics(auth, ids):
     """Resolve requested TeamHD IDs from its passkey-protected RSS feed."""
     base_url = value_for(TeamHD, auth, 'url')
     rss_path = value_for(TeamHD, auth, 'rss_path')
+    rss_timeout = value_for(TeamHD, auth, 'rss_timeout')
     rss_url = urljoin(base_url, rss_path.format(passkey=auth.get('passkey', '')))
-    return rss_parser(rss_url, ids)
+    return rss_parser(rss_url, ids, timeout=optional_timeout(rss_timeout))
 
 class TeamHD(Tracker):
 
@@ -54,6 +55,6 @@ class TeamHD(Tracker):
 TRACKER = TrackerDefinition(
     key='teamhd', section='TeamHD', adapter=TeamHD, fingerprint='total_size',
     access='public', order=30, requires_local_url=True,
-    settings=('url', 'encoding', 'rss_path', 'topic_path'), secrets=('passkey',),
+    settings=('url', 'encoding', 'rss_path', 'topic_path', 'rss_timeout'), secrets=('passkey',),
     prepare_topics=prepare_topics,
 )
