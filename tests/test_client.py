@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import client
+from torrent_clients import qbittorrent, transmission
 
 from _fixtures import metainfo
 
@@ -13,11 +14,11 @@ class ClientContracts(unittest.TestCase):
     def qbittorrent(self, api, skip_tags=None, timing=None):
         auth = {'host': 'http://qbittorrent.invalid', 'username': '', 'password': ''}
         auth.update(timing or {})
-        with patch.object(client, 'QBT_Client', return_value=api):
+        with patch.object(qbittorrent, 'QBT_Client', return_value=api):
             return client.QBT(auth, skip_tags=skip_tags)
 
     def transmission(self, api, skip_tags=None):
-        with patch.object(client, 'TM_Client', return_value=api):
+        with patch.object(transmission, 'TM_Client', return_value=api):
             return client.TM({'protocol': 'http', 'host': 'transmission.invalid', 'port': '9091',
                               'username': '', 'password': ''}, skip_tags=skip_tags)
 
@@ -79,7 +80,7 @@ class ClientContracts(unittest.TestCase):
         data = {'tracker': 'rutracker', 'topic_id': '123', 'category': 'anime',
                 'tags': 'archive, keep', 'path': '/media/anime', 'state': 'forcedUP'}
 
-        with patch.object(client.time, 'sleep') as wait:
+        with patch.object(qbittorrent.time, 'sleep') as wait:
             torrent_client.add_torrent(new_data, data)
         api.torrents_add.assert_called_once_with(torrent_files=new_data, category='anime',
                                                  tags='archive, keep', save_path='/media/anime')
@@ -148,7 +149,7 @@ class ClientContracts(unittest.TestCase):
                 settings = dict(qbt_auth)
                 if timeout is not None:
                     settings['rpc_timeout'] = timeout
-                with patch.object(client, 'QBT_Client') as factory:
+                with patch.object(qbittorrent, 'QBT_Client') as factory:
                     client.QBT(settings)
                 options = factory.call_args.kwargs
                 if timeout is None:
@@ -163,7 +164,7 @@ class ClientContracts(unittest.TestCase):
                 settings = dict(tm_auth)
                 if timeout is not None:
                     settings['rpc_timeout'] = timeout
-                with patch.object(client, 'TM_Client') as factory:
+                with patch.object(transmission, 'TM_Client') as factory:
                     client.TM(settings)
                 self.assertEqual(factory.call_args.kwargs.get('timeout', 30), timeout or 30)
 
@@ -175,7 +176,7 @@ class ClientContracts(unittest.TestCase):
                 api.torrents_info.return_value = []
                 torrent_client = self.qbittorrent(api, timing=settings)
                 data = {'tracker': 'rutracker', 'topic_id': '123'}
-                with patch.object(client.time, 'sleep') as wait:
+                with patch.object(qbittorrent.time, 'sleep') as wait:
                     self.assertIsNone(torrent_client.find_added_torrent(metainfo(), data))
                 self.assertEqual(api.torrents_info.call_count, attempts)
                 self.assertEqual(wait.call_args_list, [call(delay)] * (attempts - 1))
@@ -186,7 +187,7 @@ class ClientContracts(unittest.TestCase):
         torrent_client = self.qbittorrent(api, timing={
             'post_add_attempts': 4, 'post_add_retry_delay': 0.75})
         data = {'tracker': 'rutracker', 'topic_id': '123'}
-        with patch.object(client.time, 'sleep') as wait:
+        with patch.object(qbittorrent.time, 'sleep') as wait:
             self.assertIsNone(torrent_client.find_added_torrent(
                 metainfo(), data, attempts=2, delay=0))
         self.assertEqual(api.torrents_info.call_count, 2)
@@ -203,9 +204,9 @@ class ClientContracts(unittest.TestCase):
         api = Mock()
         api.torrents_info.return_value = []
         with patch.object(settings, 'read_conf', return_value=defaults), \
-                patch.object(client, 'QBT_Client', return_value=api) as qbt_factory, \
-                patch.object(client, 'TM_Client') as tm_factory, \
-                patch.object(client.time, 'sleep') as wait:
+                patch.object(qbittorrent, 'QBT_Client', return_value=api) as qbt_factory, \
+                patch.object(transmission, 'TM_Client') as tm_factory, \
+                patch.object(qbittorrent.time, 'sleep') as wait:
             torrent_client = client.QBT({'host': 'http://qbittorrent.invalid',
                                         'username': '', 'password': ''})
             self.assertIsNone(torrent_client.find_added_torrent(

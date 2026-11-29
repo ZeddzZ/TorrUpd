@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import client
+from torrent_clients import qbittorrent
 import config
 import torrent_updater as updater
 from _fixtures import ConfigFixture, metainfo
@@ -16,7 +17,7 @@ class UpdateStateContracts(unittest.TestCase):
     def setUp(self):
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        waits = patch.object(client.time, 'sleep')
+        waits = patch.object(qbittorrent.time, 'sleep')
         waits.start()
         self.addCleanup(waits.stop)
         self.old = metainfo(b'old')
@@ -44,7 +45,7 @@ class UpdateStateContracts(unittest.TestCase):
         auth = dict(host='http://qbittorrent.invalid', username='', password='')
         if overrides is not None:
             auth['update_state'] = overrides
-        with patch.object(client, 'QBT_Client', return_value=self.api):
+        with patch.object(qbittorrent, 'QBT_Client', return_value=self.api):
             return client.QBT(auth)
 
     def info(self, *, torrent_hashes=None):
@@ -173,7 +174,7 @@ class UpdateStateContracts(unittest.TestCase):
     def test_invalid_policy_is_rejected_before_constructing_rpc_client(self):
         for overrides in ({'downloading': 'fixture-secret'}, {'typo': 'start'},
                           {'checking': 'start'}, {'missing_files': 'force_start'}):
-            with self.subTest(overrides=overrides), patch.object(client, 'QBT_Client') as api:
+            with self.subTest(overrides=overrides), patch.object(qbittorrent, 'QBT_Client') as api:
                 with self.assertRaises(ValueError) as caught:
                     client.QBT(dict(host='http://qbittorrent.invalid', username='', password='',
                                     update_state=overrides))
@@ -235,7 +236,7 @@ class UpdateStateConfigurationContracts(ConfigFixture, unittest.TestCase):
             stream.write('\n[qBittorrent.UpdateState]\ndownloading = stop\n')
         api = Mock()
         api.torrents_info.return_value = []
-        with patch.object(client, 'QBT_Client', return_value=api):
+        with patch.object(qbittorrent, 'QBT_Client', return_value=api):
             loaded = config.Conf()
         self.assertEqual(loaded.client.auth['update_state']['downloading'], 'stop')
 

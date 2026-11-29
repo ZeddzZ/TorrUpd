@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import client
+from torrent_clients import qbittorrent
 from client import HashPresence, ReplacementResult
 import torrent_updater as updater
 from bencoder import bencode
@@ -44,7 +45,7 @@ class QBTReplacementTests(unittest.TestCase):
         self.module.TorrentClient.__init__(self.client, {})
         self.client.client = self.api
         self.client.force_state = 'forcedUP'
-        self.sleep = patch.object(self.module.time, 'sleep')
+        self.sleep = patch.object(qbittorrent.time, 'sleep')
         self.wait = self.sleep.start()
         self.addCleanup(self.sleep.stop)
 
@@ -296,7 +297,7 @@ class QBTReplacementTests(unittest.TestCase):
 
 
     def test_preflight_attempts_can_confirm_a_transient_lookup_before_replacement(self):
-        with patch.object(client, 'QBT_Client', return_value=self.api):
+        with patch.object(qbittorrent, 'QBT_Client', return_value=self.api):
             self.client = client.QBT({'host': 'http://qbittorrent.invalid',
                                       'username': '', 'password': '', 'preflight_attempts': 2})
         self.data.update(attempts=2, retry_delay=0.125)

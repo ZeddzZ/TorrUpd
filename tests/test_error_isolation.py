@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import client
+from torrent_clients import qbittorrent
 import config
 import torrent_updater as updater
 from trackers.registry import discover_trackers
@@ -217,7 +218,7 @@ class ConfigurationIsolationContracts(ConfigFixture, unittest.TestCase):
         self.update.write_text('[Rutor]\n123\n', encoding='utf-8')
         api = Mock()
         api.torrents_info.side_effect = OSError('private-client-error')
-        with patch.object(client, 'QBT_Client', return_value=api), \
+        with patch.object(qbittorrent, 'QBT_Client', return_value=api), \
                 patch.object(updater, 'setup_logging'), \
                 patch.object(updater, 'log_file_path', return_value=str(self.work_dir / 'run.log')), \
                 self.assertLogs(level='ERROR') as log:
