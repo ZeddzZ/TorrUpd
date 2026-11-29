@@ -97,7 +97,7 @@ The authenticated path uses `Tracker.authenticated_get()`. Set `access='login'` 
 
 1. Export one `TRACKER` definition with a unique lowercase key and a unique configuration section. Set `fingerprint='hash'` for infohash or `fingerprint='total_size'` for the size in bytes.
 2. Put public defaults in `example.conf` beside `example.py`. Use the declared section name. Existing installations can override those values in the local `[Example]` section of `settings.conf`. Put any credentials in the local `secrets.conf`. The migrated built-in adapters still require a local URL in existing configurations. A generated settings file includes their shipped URLs.
-3. Test the torrent comment through [`parse_topic()`](../client.py). The legacy pattern recognizes tracker names followed by a numeric ID at the end of the URL. For a different URL format, set `topic_parser` to a function that checks the exact host and path and returns the topic ID or `None`. In `source = file`, add that ID under `[Example]` in `update.list`. The updater still needs the corresponding torrent in the client.
+3. Test the torrent comment through [`parse_topic()`](../torrent_clients/base.py). The legacy pattern recognizes tracker names followed by a numeric ID at the end of the URL. For a different URL format, set `topic_parser` to a function that checks the exact host and path and returns the topic ID or `None`. In `source = file`, add that ID under `[Example]` in `update.list`. The updater still needs the corresponding torrent in the client.
 
 The scaffold's `example.conf` contains the following public settings.
 

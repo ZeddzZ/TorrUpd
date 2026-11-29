@@ -25,7 +25,7 @@ python torrent_updater.py
 
 ``torrent_updater.py`` — main script.
 
-``config.py`` and ``client.py`` handle settings and torrent clients. The trackers live in ``trackers/adapters/`` and are still available through ``tracker.py``.
+``config.py`` loads settings. The client implementations live in ``torrent_clients/`` and are still available through ``client.py``. The trackers live in ``trackers/adapters/`` and are still available through ``tracker.py``.
 
 See [Adding a tracker](trackers/README.md) for the adapter contract, registration and tests.
 
