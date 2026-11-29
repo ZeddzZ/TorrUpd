@@ -4,7 +4,7 @@
 import logging
 import requests
 from config import Conf, log_file_path
-from client import QBT
+from client import QBT, ReplacementResult, TransmissionAddResult
 from bencoder import bdecode, BTFailure
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -176,7 +176,8 @@ def run_through_tracker(config, sessions, tracker, trackers):
                     backup_dir=config.work_dir, auto_tmm=current_torrent.get('auto_tmm', False),
                     **config.network,
                 )
-                if not config.client.replace_torrent(new_torrent, current_torrent, data):
+                result = config.client.replace_torrent(new_torrent, current_torrent, data)
+                if result is not ReplacementResult.UPDATED:
                     continue
             else:
                 config.client.remove_torrent(current_torrent['hash'])
@@ -184,7 +185,8 @@ def run_through_tracker(config, sessions, tracker, trackers):
                     f'[{tracker}] topic {fresh_tracker.display_id}: removed old torrent from client, '
                     f'adding new one at {current_torrent["save_path"]}'
                 )
-                if not config.client.add_torrent(torrent=new_torrent, data=data):
+                result = config.client.add_torrent(torrent=new_torrent, data=data)
+                if result not in (TransmissionAddResult.ADDED, TransmissionAddResult.ADDED_WITHOUT_LABELS):
                     continue
 
             details = f'topic {fresh_tracker.display_id}'

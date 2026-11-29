@@ -121,7 +121,7 @@ class RutorTopicContracts(unittest.TestCase):
                 inventory.iter_torrents = Mock(return_value=[old])
                 inventory.torrent_comment = lambda torrent: torrent['comment']
                 inventory.refresh_torrent = Mock(return_value=old)
-                inventory.replace_torrent = Mock(return_value=True)
+                inventory.replace_torrent = Mock(return_value=client.ReplacementResult.UPDATED)
                 session = Mock()
                 session.get.side_effect = [SimpleNamespace(status_code=200, text=page),
                                            SimpleNamespace(status_code=200, content=candidate)]

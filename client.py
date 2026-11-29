@@ -6,6 +6,7 @@ import time
 import hashlib
 import logging
 import os
+from enum import Enum, auto
 from tempfile import NamedTemporaryFile
 from qbittorrentapi import Client as QBT_Client
 from transmission_rpc import Client as TM_Client
@@ -17,6 +18,36 @@ from trackers.settings import network_value
 
 
 TOPIC_PATTERN = r'^https?://([A-z-]*)\..*[d=](\d*)$'
+
+
+class ReplacementResult(Enum):
+    """Outcome of replacing a qBittorrent entry.
+
+    SKIPPED means the old entry was left alone. ROLLED_BACK means the old
+    entry was restored. NEEDS_REVIEW means a destructive step was attempted
+    but the final state could not be confirmed, so the backup was kept.
+    """
+
+    UPDATED = auto()
+    SKIPPED = auto()
+    ROLLED_BACK = auto()
+    NEEDS_REVIEW = auto()
+
+
+class TransmissionAddResult(Enum):
+    """Outcome of Transmission RPC, including a successful retry without labels."""
+
+    ADDED = auto()
+    ADDED_WITHOUT_LABELS = auto()
+    FAILED = auto()
+
+
+class HashPresence(Enum):
+    """Last observed state of an infohash in qBittorrent."""
+
+    PRESENT = auto()
+    ABSENT = auto()
+    UNKNOWN = auto()
 
 
 def torrent_infohash(torrent):
@@ -321,7 +352,7 @@ class QBT(TorrentClient):
                 return
             self.client.torrents.set_force_start(torrent_hashes=found['hash'])
 
-    def replace_torrent(self, torrent, previous, data):
+    def replace_torrent(self, torrent, previous, data) -> ReplacementResult:
         """Replace a qBittorrent entry and roll back if the new hash is absent."""
         old_hash = (previous.get('hash') or '').lower()
         new_hash = torrent_infohash(torrent)
@@ -329,10 +360,10 @@ class QBT(TorrentClient):
         label = f'[{data["tracker"]}] topic {topic}'
         if not old_hash or not new_hash or old_hash == new_hash:
             logging.warning(f'{label}: replacement requires two distinct, valid infohashes')
-            return False
-        if self._wait_for_hash(new_hash, data, present=False, attempts=1) is not True:
+            return ReplacementResult.SKIPPED
+        if self._wait_for_hash(new_hash, data, HashPresence.ABSENT, attempts=1) is not HashPresence.ABSENT:
             logging.warning(f'{label}: replacement hash is already present or could not be checked')
-            return False
+            return ReplacementResult.SKIPPED
 
         backup_path = None
         try:
@@ -351,33 +382,33 @@ class QBT(TorrentClient):
             if backup_path:
                 self._remove_backup(backup_path)
             logging.error(f'{label}: cannot save a verified backup, existing torrent kept: {exc}')
-            return False
+            return ReplacementResult.SKIPPED
 
         try:
             self.remove_torrent(old_hash)
         except Exception as exc:
             logging.warning(f'{label}: removal returned an error, checking qBittorrent: {exc}')
-        if self._wait_for_hash(old_hash, data, present=False) is not True:
+        if self._wait_for_hash(old_hash, data, HashPresence.ABSENT) is not HashPresence.ABSENT:
             logging.error(f'{label}: removal could not be confirmed, backup retained at {backup_path}')
-            return False
+            return ReplacementResult.NEEDS_REVIEW
 
         added = self._add_for_replacement(torrent, new_hash, data, label)
-        if added is None:
+        if added is HashPresence.UNKNOWN:
             logging.error(f'{label}: new torrent status is unknown, backup retained at {backup_path}')
-            return False
-        if added is True:
+            return ReplacementResult.NEEDS_REVIEW
+        if added is HashPresence.PRESENT:
             if not self._restore_run_state(new_hash, data['state'], label):
                 logging.error(f'{label}: backup retained at {backup_path}')
-                return False
+                return ReplacementResult.NEEDS_REVIEW
         else:
             restored = self._add_for_replacement(backup, old_hash, data, label, name=previous.get('name'))
-            if restored is not True or not self._restore_run_state(old_hash, data['state'], label):
+            if restored is not HashPresence.PRESENT or not self._restore_run_state(old_hash, data['state'], label):
                 logging.error(f'{label}: old torrent restoration could not be confirmed, backup retained at {backup_path}')
-                return False
+                return ReplacementResult.NEEDS_REVIEW
             logging.info(f'{label}: old torrent restored after failed replacement')
 
         self._remove_backup(backup_path)
-        return added
+        return ReplacementResult.UPDATED if added is HashPresence.PRESENT else ReplacementResult.ROLLED_BACK
 
     def _add_for_replacement(self, torrent, torrent_hash, data, label, name=None):
         auto_tmm = data.get('auto_tmm', False)
@@ -397,7 +428,7 @@ class QBT(TorrentClient):
             self.client.torrents_add(**options)
         except Exception as exc:
             logging.warning(f'{label}: add returned an error, checking qBittorrent: {exc}')
-        return self._wait_for_hash(torrent_hash, data, present=True)
+        return self._wait_for_hash(torrent_hash, data, HashPresence.PRESENT)
 
     def _restore_run_state(self, torrent_hash, state, label):
         if (state or '').lower().startswith(('paused', 'stopped')):
@@ -411,23 +442,25 @@ class QBT(TorrentClient):
             return False
         return True
 
-    def _wait_for_hash(self, torrent_hash, data, present, attempts=None):
-        """Return True on the expected state, False on its opposite, or None if unknown."""
+    def _wait_for_hash(self, torrent_hash, data, expected: HashPresence, attempts=None) -> HashPresence:
+        """Wait for the expected state and return the last observation."""
         if attempts is None:
             attempts = network_value(data, 'attempts')
         delay = network_value(data, 'retry_delay')
+        presence = HashPresence.UNKNOWN
         for attempt in range(attempts):
             try:
                 found = self.client.torrents_info(torrent_hashes=torrent_hash)
-                status = any(item.get('hash', '').lower() == torrent_hash for item in found)
+                exists = any(item.get('hash', '').lower() == torrent_hash for item in found)
+                presence = HashPresence.PRESENT if exists else HashPresence.ABSENT
             except Exception as exc:
-                status = None
+                presence = HashPresence.UNKNOWN
                 logging.warning(f'[client] could not verify torrent {torrent_hash}: {exc}')
-            if status is present:
-                return True
+            if presence is expected:
+                break
             if attempt + 1 < attempts:
                 time.sleep(delay)
-        return None if status is None else False
+        return presence
 
     @staticmethod
     def _remove_backup(backup_path):
@@ -545,7 +578,7 @@ class TM(TorrentClient):
             torrent_hash = torrent_info
         self.client.remove_torrent(delete_data=False, ids=torrent_hash)
 
-    def add_torrent(self, torrent, data):
+    def add_torrent(self, torrent, data) -> TransmissionAddResult:
         labels = list(data['tags'] or [])
         try:
             self.client.add_torrent(
@@ -558,7 +591,7 @@ class TM(TorrentClient):
                 logging.error(
                     f'[transmission] failed to add torrent to {data["path"]}: {exc}'
                 )
-                return False
+                return TransmissionAddResult.FAILED
             # Labels need RPC 16+ (Transmission 3.0). On an older daemon the
             # call above fails, so retry without them rather than lose the
             # torrent entirely.
@@ -575,8 +608,9 @@ class TM(TorrentClient):
                 logging.error(
                     f'[transmission] failed to add torrent to {data["path"]}: {retry_exc}'
                 )
-                return False
-        return True
+                return TransmissionAddResult.FAILED
+            return TransmissionAddResult.ADDED_WITHOUT_LABELS
+        return TransmissionAddResult.ADDED
 
     @staticmethod
     def torrent_tags(torrent):

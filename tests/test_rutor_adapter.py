@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import torrent_updater
+from client import TransmissionAddResult
 
 
 class RutorAdapterTests(unittest.TestCase):
@@ -117,7 +118,11 @@ class RutorAdapterTests(unittest.TestCase):
 
         self.session.get.side_effect = fetch
         config.client.remove_torrent.side_effect = lambda *args: events.append('remove')
-        config.client.add_torrent.side_effect = lambda **kwargs: events.append('add')
+        def added(**kwargs):
+            events.append('add')
+            return TransmissionAddResult.ADDED
+
+        config.client.add_torrent.side_effect = added
         self.run_updates(config)
         self.assertEqual(events, ['topic', 'download', 'remove', 'add'])
         config.client.remove_torrent.assert_called_once_with('0' * 40)

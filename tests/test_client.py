@@ -111,7 +111,8 @@ class ClientContracts(unittest.TestCase):
         torrent_client = self.transmission(api)
         torrent = metainfo()
         with self.assertLogs(level='WARNING') as captured:
-            torrent_client.add_torrent(torrent, {'path': '/media/anime', 'tags': ['archive']})
+            result = torrent_client.add_torrent(torrent, {'path': '/media/anime', 'tags': ['archive']})
+        self.assertIs(result, client.TransmissionAddResult.ADDED_WITHOUT_LABELS)
         self.assertIn('retrying without them', captured.output[0])
         self.assertEqual(api.add_torrent.call_args_list, [
             call(torrent=torrent, download_dir='/media/anime', labels=['archive']),
@@ -119,6 +120,24 @@ class ClientContracts(unittest.TestCase):
         ])
         torrent_client.remove_torrent('previous-hash')
         api.remove_torrent.assert_called_once_with(delete_data=False, ids='previous-hash')
+
+    def test_transmission_reports_success_with_labels(self):
+        api = Mock()
+        torrent_client = self.transmission(api)
+        result = torrent_client.add_torrent(metainfo(), {'path': '/media/anime', 'tags': ['archive']})
+        self.assertIs(result, client.TransmissionAddResult.ADDED)
+        self.assertEqual(api.add_torrent.call_count, 1)
+
+    def test_transmission_reports_failure_after_the_existing_add_budget(self):
+        for tags, expected_calls in (([], 1), (['archive'], 2)):
+            with self.subTest(tags=tags):
+                api = Mock()
+                api.add_torrent.side_effect = RuntimeError('unavailable')
+                torrent_client = self.transmission(api)
+                with self.assertLogs(level='ERROR'):
+                    result = torrent_client.add_torrent(metainfo(), {'path': '/media/anime', 'tags': tags})
+                self.assertIs(result, client.TransmissionAddResult.FAILED)
+                self.assertEqual(api.add_torrent.call_count, expected_calls)
 
 
 if __name__ == '__main__':

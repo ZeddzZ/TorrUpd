@@ -39,7 +39,7 @@ class UpdateHistoryContracts(unittest.TestCase):
         self.client.get_torrent_by_topic = Mock(return_value=self.current)
         self.client.skipped = Mock(return_value=False)
         self.client.refresh_torrent = Mock(return_value=self.current)
-        self.client.replace_torrent = Mock(return_value=True)
+        self.client.replace_torrent = Mock(return_value=client.ReplacementResult.UPDATED)
         definition = SimpleNamespace(adapter=Candidate, fingerprint='hash',
                                      prepare_topics=None, access='public')
         self.config = SimpleNamespace(
@@ -88,9 +88,12 @@ class UpdateHistoryContracts(unittest.TestCase):
         self.client.replace_torrent.assert_called()
 
     def test_failed_qbittorrent_replacement_and_dry_run_have_no_history(self):
-        self.client.replace_torrent.return_value = False
-        self.run_main()
-        self.assertEqual(self.lines(), [])
+        for result in (client.ReplacementResult.SKIPPED, client.ReplacementResult.ROLLED_BACK,
+                       client.ReplacementResult.NEEDS_REVIEW):
+            with self.subTest(result=result):
+                self.client.replace_torrent.return_value = result
+                self.run_main()
+                self.assertEqual(self.lines(), [])
         self.config.dry_run = True
         self.client.replace_torrent.reset_mock()
         self.run_main()

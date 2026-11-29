@@ -9,6 +9,7 @@ from unittest.mock import Mock, call, patch
 
 import config
 import torrent_updater as updater
+from client import TransmissionAddResult
 from trackers import cloudflare, feed as feed_module
 from trackers.registry import discover_trackers
 
@@ -158,6 +159,7 @@ class UpdaterContracts(unittest.TestCase):
         self.client.get_torrent_by_topic.return_value = self.current
         self.client.skipped.return_value = False
         self.client.refresh_torrent.return_value = self.updated
+        self.client.add_torrent.return_value = TransmissionAddResult.ADDED
         self.tracker = Mock(fingerprint='newhash', display_id=self.topic, cf_blocked=False)
         self.tracker.download_torrent.return_value = self.torrent
         self.new_tracker = Mock(return_value=self.tracker)

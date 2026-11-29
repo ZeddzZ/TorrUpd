@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import client
+from client import HashPresence, ReplacementResult
 import torrent_updater as updater
 from bencoder import bencode
 
@@ -105,7 +106,7 @@ class QBTReplacementTests(unittest.TestCase):
             previous=self.previous, data=self.data)
 
     def test_confirmed_replacement_preserves_metadata(self):
-        self.assertIs(self.replace(), True)
+        self.assertIs(self.replace(), ReplacementResult.UPDATED)
         self.assertNotIn(self.old_hash, self.present)
         self.assertIn(self.new_hash, self.present)
         restored = self.present[self.new_hash]
@@ -123,7 +124,7 @@ class QBTReplacementTests(unittest.TestCase):
                 self.mode = mode
                 self.previous['name'] = 'custom release title'
                 self.present = {self.old_hash: dict(self.previous)}
-                self.assertIs(self.replace(), False)
+                self.assertIs(self.replace(), ReplacementResult.ROLLED_BACK)
                 self.assertNotIn(self.new_hash, self.present)
                 self.assertIn(self.old_hash, self.present)
                 restored = self.present[self.old_hash]
@@ -135,14 +136,14 @@ class QBTReplacementTests(unittest.TestCase):
 
     def test_accepted_add_with_lost_response_is_confirmed_without_rollback(self):
         self.mode = 'accepted-then-error'
-        self.assertIs(self.replace(), True)
+        self.assertIs(self.replace(), ReplacementResult.UPDATED)
         self.assertIn(self.new_hash, self.present)
         self.assertNotIn(self.old_hash, self.present)
         self.assertNotIn(('add', self.old_hash), self.events)
 
     def test_export_failure_keeps_original_before_any_delete(self):
         self.api.torrents_export.side_effect = RuntimeError('export unavailable')
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.SKIPPED)
         self.assertIn(self.old_hash, self.present)
         self.api.torrents_delete.assert_not_called()
         self.api.torrents_add.assert_not_called()
@@ -150,14 +151,14 @@ class QBTReplacementTests(unittest.TestCase):
     def test_exported_hash_mismatch_keeps_original(self):
         self.api.torrents_export.side_effect = None
         self.api.torrents_export.return_value = self.new
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.SKIPPED)
         self.assertIn(self.old_hash, self.present)
         self.api.torrents_delete.assert_not_called()
 
     def test_failed_rollback_reports_failure_and_never_claims_success(self):
         self.mode = 'both-fail'
         with self.assertLogs(level='ERROR') as captured:
-            self.assertIs(self.replace(), False)
+            self.assertIs(self.replace(), ReplacementResult.NEEDS_REVIEW)
         self.assertNotIn(self.old_hash, self.present)
         self.assertNotIn(self.new_hash, self.present)
         self.assertTrue(any('restor' in line.lower() or 'rollback' in line.lower()
@@ -167,22 +168,22 @@ class QBTReplacementTests(unittest.TestCase):
         self.assertTrue(any(file.read_bytes() == self.old for file in backups))
 
     def test_same_hash_never_removes_existing_torrent(self):
-        self.assertIs(self.replace(self.old), False)
+        self.assertIs(self.replace(self.old), ReplacementResult.SKIPPED)
         self.assertIn(self.old_hash, self.present)
         self.api.torrents_delete.assert_not_called()
         self.api.torrents_add.assert_not_called()
 
     def test_invalid_metainfo_and_unavailable_backup_directory_keep_original(self):
-        self.assertIs(self.replace(b'not a torrent'), False)
+        self.assertIs(self.replace(b'not a torrent'), ReplacementResult.SKIPPED)
         self.data['backup_dir'] = str(Path(self.backup_dir.name) / 'missing')
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.SKIPPED)
         self.assertIn(self.old_hash, self.present)
         self.api.torrents_delete.assert_not_called()
         self.api.torrents_add.assert_not_called()
 
     def test_preexisting_new_hash_is_not_overwritten(self):
         self.present[self.new_hash] = dict(self.previous, hash=self.new_hash)
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.SKIPPED)
         self.assertIn(self.old_hash, self.present)
         self.assertIn(self.new_hash, self.present)
         self.api.torrents_delete.assert_not_called()
@@ -197,7 +198,7 @@ class QBTReplacementTests(unittest.TestCase):
             return original_info(*args, **kwargs)
 
         self.api.torrents_info.side_effect = observed
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.NEEDS_REVIEW)
         self.assertNotIn(('add', self.old_hash), self.events)
         backups = list(Path(self.backup_dir.name).rglob('*.torrent'))
         self.assertTrue(backups)
@@ -217,20 +218,20 @@ class QBTReplacementTests(unittest.TestCase):
 
         self.api.torrents_delete.side_effect = uncertain_delete
         self.api.torrents_info.side_effect = observed
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.NEEDS_REVIEW)
         self.api.torrents_add.assert_not_called()
         self.assertTrue(list(Path(self.backup_dir.name).rglob('*.torrent')))
 
     def test_unconfirmed_delete_retains_backup_for_a_late_completion(self):
         self.api.torrents_delete.side_effect = None
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.NEEDS_REVIEW)
         self.api.torrents_add.assert_not_called()
         self.assertIn(self.old_hash, self.present)
         self.assertTrue(list(Path(self.backup_dir.name).rglob('*.torrent')))
 
     def test_restore_accepted_with_lost_response_is_confirmed(self):
         self.mode = 'rollback-lost-response'
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.ROLLED_BACK)
         self.assertIn(self.old_hash, self.present)
         self.assertNotIn(self.new_hash, self.present)
         self.assertEqual(list(Path(self.backup_dir.name).rglob('*.torrent')), [])
@@ -241,19 +242,19 @@ class QBTReplacementTests(unittest.TestCase):
                 self.data['state'] = self.previous['state'] = state
                 self.present = {self.old_hash: dict(self.previous)}
                 self.mode = 'raise'
-                self.assertIs(self.replace(), False)
+                self.assertIs(self.replace(), ReplacementResult.ROLLED_BACK)
                 self.assertEqual(self.present[self.old_hash]['state'], 'forcedUP')
 
     def test_unconfirmed_running_state_retains_backup(self):
         self.data['state'] = self.previous['state'] = 'downloading'
         self.api.torrents_start.side_effect = RuntimeError('start unavailable')
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.NEEDS_REVIEW)
         self.assertIn(self.new_hash, self.present)
         self.assertTrue(list(Path(self.backup_dir.name).rglob('*.torrent')))
 
     def test_automatic_management_keeps_the_explicit_save_path(self):
         self.previous['auto_tmm'] = self.data['auto_tmm'] = True
-        self.assertIs(self.replace(), True)
+        self.assertIs(self.replace(), ReplacementResult.UPDATED)
         options = self.api.torrents_add.call_args.kwargs
         self.assertTrue(options['use_auto_torrent_management'])
         self.assertEqual(options['save_path'], self.previous['save_path'])
@@ -263,9 +264,34 @@ class QBTReplacementTests(unittest.TestCase):
     def test_polling_uses_configured_attempts_and_retry_delay(self):
         self.data.update(attempts=2, retry_delay=0.25)
         self.mode = 'silent'
-        self.assertIs(self.replace(), False)
+        self.assertIs(self.replace(), ReplacementResult.ROLLED_BACK)
         self.wait.assert_called_once_with(0.25)
         self.assertIn(self.old_hash, self.present)
+
+    def test_hash_polling_reports_presence_and_absence_after_one_observation(self):
+        for key, expected in ((self.old_hash, HashPresence.PRESENT),
+                              (self.new_hash, HashPresence.ABSENT)):
+            with self.subTest(expected=expected):
+                self.api.torrents_info.reset_mock()
+                result = self.client._wait_for_hash(key, self.data, expected, attempts=1)
+                self.assertIs(result, expected)
+                self.api.torrents_info.assert_called_once_with(torrent_hashes=key)
+        self.wait.assert_not_called()
+
+    def test_hash_polling_returns_last_observation_when_expected_state_never_arrives(self):
+        self.data.update(attempts=2, retry_delay=0.25)
+        result = self.client._wait_for_hash(self.old_hash, self.data, HashPresence.ABSENT)
+        self.assertIs(result, HashPresence.PRESENT)
+        self.assertEqual(self.api.torrents_info.call_count, 2)
+        self.wait.assert_called_once_with(0.25)
+
+    def test_hash_polling_distinguishes_unknown_from_absent(self):
+        self.data.update(attempts=2, retry_delay=0.25)
+        self.api.torrents_info.side_effect = RuntimeError('lookup unavailable')
+        result = self.client._wait_for_hash(self.new_hash, self.data, HashPresence.PRESENT)
+        self.assertIs(result, HashPresence.UNKNOWN)
+        self.assertEqual(self.api.torrents_info.call_count, 2)
+        self.wait.assert_called_once_with(0.25)
 
     def run_updates(self, dry_run=False, refreshed=None):
         config = SimpleNamespace(client=self.client, tracker_ids={'rutracker': ['123']},
@@ -282,7 +308,7 @@ class QBTReplacementTests(unittest.TestCase):
 
     def test_updater_uses_rollback_boundary_and_reports_failed_replacement(self):
         refreshed = dict(self.previous, save_path='/changed/path', tags='fresh', auto_tmm=True)
-        with patch.object(self.client, 'replace_torrent', return_value=False, create=True) as replace, \
+        with patch.object(self.client, 'replace_torrent', return_value=ReplacementResult.ROLLED_BACK, create=True) as replace, \
                 self.assertLogs(level='INFO') as captured:
             self.run_updates(refreshed=refreshed)
         replace.assert_called_once()
