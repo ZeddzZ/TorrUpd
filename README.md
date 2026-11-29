@@ -63,6 +63,22 @@ Note that ``docker compose up`` is not a good fit here: it is meant for long-liv
 
 With this setup put ``url = http://flaresolverr:8191/v1`` in the ``[FlareSolverr]`` section of ``settings.conf`` — inside the compose network the solver is reachable by its service name.
 
+#### Preserve proxy settings when replacing a container
+
+If the existing TorrUpd container uses a proxy, carry its `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` environment variables to the replacement, preserving their names and values. These are Docker runtime settings and are separate from `settings.conf` and `secrets.conf`. Check both the application files and the container environment during a migration. The `no_proxy` entries should preserve direct access to local services such as qBittorrent and FlareSolverr.
+
+For Compose, put the existing variables in a private `.env.proxy` file and reference it from the TorrUpd service. Keep the file outside the build context and restrict it to the deployment account. The raw format preserves values literally.
+
+```yaml
+services:
+  torrupd:
+    env_file:
+      - path: /path/to/private/.env.proxy
+        format: raw
+```
+
+Run one `dry_run` with the new container before switching the schedule. Compare the number of reachable trackers and checked topics with the previous run.
+
 #### After first run:
 
 The first run creates config files in ``$HOME/.config/TorrUpd/`` (or the host directory mounted at ``/config`` in Docker). Fill them in, then run again. TorrUpd ships [shared defaults](trackers/defaults.conf) and per-tracker defaults alongside the adapters. Local settings override the shipped values.
