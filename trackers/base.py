@@ -247,5 +247,6 @@ class Tracker:
         )
         return True
 
-    def download_torrent(self):
+    def download_torrent(self) -> bytes | None:
+        """Return metainfo bytes, or None when no usable torrent is available."""
         pass

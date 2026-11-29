@@ -1,5 +1,6 @@
 """Characterization tests for the upstream update flow."""
 
+from bencoder import bencode
 from configparser import ConfigParser
 from dataclasses import replace
 from types import SimpleNamespace
@@ -107,6 +108,44 @@ class MainContracts(ConfigFixture, unittest.TestCase):
         torrent_client.add_torrent.assert_not_called()
 
 
+class DownloadContracts(unittest.TestCase):
+    def test_none_then_valid_payload_uses_the_next_existing_attempt(self):
+        torrent = metainfo()
+        adapter = Mock()
+        adapter.download_torrent.side_effect = [None, torrent]
+        with self.assertLogs(level='WARNING'):
+            result = updater.get_torrent(adapter, 'rutracker', '123', attempts=3)
+        self.assertEqual(result, ('new-release', torrent))
+        self.assertEqual(adapter.download_torrent.call_count, 2)
+
+    def test_legacy_empty_bytes_then_valid_payload_are_still_supported(self):
+        torrent = metainfo()
+        adapter = Mock()
+        adapter.download_torrent.side_effect = [b'', torrent]
+        with self.assertLogs(level='WARNING'):
+            result = updater.get_torrent(adapter, 'rutracker', '123', attempts=3)
+        self.assertEqual(result, ('new-release', torrent))
+        self.assertEqual(adapter.download_torrent.call_count, 2)
+
+    def test_invalid_payloads_exhaust_exactly_the_requested_attempts(self):
+        invalid = [
+            None, b'', b'<html>unavailable</html>', bencode({}),
+            bencode({b'info': []}), bencode({b'info': {}}),
+            bencode({b'info': {b'name': 1}}), bencode({b'info': {b'name': b''}}),
+            bencode({b'info': {b'name': b'\xff'}}),
+        ]
+        for payload in invalid:
+            with self.subTest(payload=payload):
+                adapter = Mock()
+                adapter.download_torrent.return_value = payload
+                with self.assertLogs(level='WARNING') as captured:
+                    result = updater.get_torrent(adapter, 'rutracker', '123', attempts=2)
+                self.assertEqual(result, (None, None))
+                self.assertEqual(adapter.download_torrent.call_count, 2)
+                self.assertTrue(any('after 2 attempts' in line for line in captured.output))
+
+
+
 class UpdaterContracts(unittest.TestCase):
     def setUp(self):
         self.topic = '123'
@@ -186,6 +225,32 @@ class UpdaterContracts(unittest.TestCase):
         self.assertEqual(self.tracker.download_torrent.call_count, 5)
         self.assertTrue(any('failed to download a valid torrent' in line for line in captured.output))
         self.assert_no_write()
+
+    def test_exhausted_none_download_keeps_first_torrent_and_updates_the_next_topic(self):
+        first = Mock(fingerprint='new-first', display_id='123', session=None)
+        first.download_torrent.return_value = None
+        second = Mock(fingerprint='new-second', display_id='124', session=None)
+        second.download_torrent.return_value = self.torrent
+        self.new_tracker.side_effect = [first, second]
+        first_current = dict(self.current, hash='FIRST-OLD', name='first-release')
+        second_current = dict(self.current, hash='SECOND-OLD', name='second-release')
+        self.client.get_torrent_by_topic.side_effect = [first_current, second_current]
+        self.client.refresh_torrent.return_value = second_current
+
+        with patch.object(updater, 'UPDATE_HISTORY') as history, self.assertLogs(level='INFO') as captured:
+            self.run_update(topics=['123', '124'])
+
+        self.assertEqual(first.download_torrent.call_count, 5)
+        second.download_torrent.assert_called_once_with()
+        self.client.refresh_torrent.assert_called_once_with(second_current)
+        self.client.remove_torrent.assert_called_once_with('SECOND-OLD')
+        self.client.add_torrent.assert_called_once()
+        self.assertEqual(self.client.add_torrent.call_args.kwargs['data']['topic_id'], '124')
+        history.info.assert_called_once()
+        success = [line for line in captured.output if 'updated successfully' in line]
+        self.assertEqual(len(success), 1)
+        self.assertIn('topic 124', success[0])
+
 
     def test_changed_torrent_refreshes_metadata_and_replaces_using_original_path(self):
         with self.assertLogs(level='INFO') as captured:

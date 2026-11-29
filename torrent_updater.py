@@ -47,25 +47,27 @@ def setup_logging(log_file):
 def get_torrent(tracker, tracker_name, topic_id, attempts=None):
     if attempts is None:
         attempts = shared_defaults().getint('Network', 'attempts')
-    torrent = None
-    torrent_name = None
     for attempt in range(attempts):
         torrent = tracker.download_torrent()
         try:
-            torrent_name = bdecode(torrent)[b'info'][b'name'].decode('UTF-8')
-        except BTFailure:
+            if not isinstance(torrent, bytes):
+                raise TypeError('expected torrent bytes')
+            name = bdecode(torrent)[b'info'][b'name']
+            if not isinstance(name, bytes) or not name:
+                raise ValueError('invalid torrent name')
+            torrent_name = name.decode('UTF-8')
+        except (BTFailure, TypeError, ValueError, KeyError, RecursionError):
             logging.warning(
                 f'[{tracker_name}] topic {topic_id}: downloaded data is not a valid torrent '
                 f'(attempt {attempt + 1}/{attempts})'
             )
-            torrent = None
         else:
-            break
-    if not torrent_name or not torrent:
-        logging.error(
-            f'[{tracker_name}] topic {topic_id}: failed to download a valid torrent after {attempts} attempts'
-        )
-    return torrent_name, torrent
+            return torrent_name, torrent
+
+    logging.error(
+        f'[{tracker_name}] topic {topic_id}: failed to download a valid torrent after {attempts} attempts'
+    )
+    return None, None
 
 
 def run_through_tracker(config, sessions, tracker, trackers):

@@ -20,7 +20,7 @@ Compare the site fingerprint with the value the client actually reports. For v1 
 Subclass [`Tracker`](base.py) in a new file such as `trackers/adapters/example.py`.
 
 - Implement `__init__(self, auth, topic_id, session=None)` and call `super().__init__(auth, topic_id, session)`. Set `self.fingerprint` to a string containing the current hash or byte count. Use an empty string if the current version cannot be determined. The updater skips that topic.
-- Implement `download_torrent()` to return metainfo bytes. Verify the HTTP result and metainfo. If a hash identified the update, also compare the downloaded infohash with that fingerprint. In the current updater, return `b''` on download failure so it follows the existing invalid-download retry path.
+- Implement `download_torrent()` to return metainfo bytes. Verify the HTTP result and metainfo. If a hash identified the update, also compare the downloaded infohash with that fingerprint. Return `None` when no usable metainfo is available. The updater also accepts `b''` as a failure result for existing adapters. Both use the configured retry budget.
 - Keep `display_id` suitable for logs. The base implementation uses the topic ID. Override it when the input contains extra metadata, as TeamHD does for RSS entries. An authenticated adapter can reuse the optional `session` between topics.
 
 The following scaffold expects a public page with one 40-character hex v1 magnet in `#download` and a download URL constructed from its topic ID. Replace the selector and configured paths with values verified on the actual site.
@@ -68,7 +68,7 @@ class Example(Tracker):
     def download_torrent(self):
         response = self.get_public(self.download_url)
         if response is None:
-            return b''
+            return None
 
         payload = response.content
         try:
@@ -78,7 +78,7 @@ class Example(Tracker):
                 return payload
         except (BTFailure, KeyError, TypeError, AttributeError, UnicodeDecodeError):
             pass
-        return b''
+        return None
 
 
 TRACKER = TrackerDefinition(
