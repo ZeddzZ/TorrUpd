@@ -172,18 +172,20 @@ class Tracker:
                 if attempt + 1 < attempts:
                     time.sleep(retry_delay)
                 continue
-            if use_cookie and not cf_retried and _looks_like_cf_challenge(response):
-                cf_retried = True
-                logging.warning(
-                    f'Cloudflare re-challenged mid-run on {url}, attempting a one-off '
-                    f'cookie refresh via FlareSolverr'
-                )
+            if not _looks_like_cf_challenge(response):
+                return response
+
+            if cf_retried:
+                self.auth['cf_solve_failed'] = True
+                logging.warning('Tracker still blocked after one refresh; skipping further refreshes this run')
+            elif use_cookie and attempt + 1 < attempts and not self.auth.get('cf_solve_failed'):
+                logging.warning(f'Cloudflare re-challenged mid-run on {url}, trying one cookie refresh')
                 if self._refresh_cf_cookie_merged(url):
+                    cf_retried = True
                     continue
                 logging.error(f'could not refresh Cloudflare cookie for {url}')
-            if use_cookie and _looks_like_cf_challenge(response):
-                self.cf_blocked = True
-            return response
+            self.cf_blocked = True
+            return None
         logging.error(f'request to {url} failed after {attempts} attempts')
         return None
 

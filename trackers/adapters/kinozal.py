@@ -74,6 +74,8 @@ class Kinozal(Tracker):
             # Must be authenticated: the tracker redirects anonymous requests
             # for topic pages to login.php, so a plain GET never sees the size.
             response = self.authenticated_get(self.topic_url)
+            if self.cf_blocked:
+                return ''
             if response is None:
                 logging.error(
                     f'[kinozal] failed to fetch {self.topic_url} '
